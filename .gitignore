@@ -1,0 +1,32 @@
+# Secrets
+.env
+.env.local
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# fastembed downloads ONNX weights here on first run (~500MB)
+.fastembed_cache/
+backend/.fastembed_cache/
+
+# Ingestion + eval artifacts
+backend/.cache/
+backend/evals/reports/
+
+# Node
+node_modules/
+.next/
+out/
+frontend/.env*.local
+
+# OS / editor
+.DS_Store
+.idea/
+*.swp

@@ -1,0 +1,26 @@
+# Portable fallback for reviewers without Postgres.app.
+#   docker compose up -d --wait
+# Then set DATABASE_URL to postgresql://groundwork:groundwork@localhost:5433/groundwork
+# The local dev setup uses Postgres.app instead (data on external SSD) — see
+# `make init` / backend/scripts/pg.sh. Schema and DSN are identical either way.
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    container_name: groundwork-postgres
+    environment:
+      POSTGRES_USER: groundwork
+      POSTGRES_PASSWORD: groundwork
+      POSTGRES_DB: groundwork
+    ports:
+      - "5433:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./backend/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U groundwork -d groundwork"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  pgdata:
