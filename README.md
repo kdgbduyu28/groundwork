@@ -2,9 +2,9 @@
 
 **A self-correcting, citation-verified RAG agent that answers questions about LangGraph — built with LangGraph.**
 
-The corpus is the official LangChain/LangGraph documentation (~530 pages), so every answer this thing gives is checkable against the source by anyone reading this repo.
+The corpus is the official LangChain/LangGraph open-source documentation (~190 pages under [`docs.langchain.com/oss/python`](https://docs.langchain.com/oss/python/langgraph/overview)), so every answer this thing gives is checkable against the source by anyone reading this repo.
 
-> 🚧 **Under construction.** Phase 0 of 7. See [Build status](#build-status).
+> 🚧 **Under construction.** Phase 4 of 7. See [Build status](#build-status).
 
 ---
 
@@ -91,10 +91,10 @@ is running.
 ## Build status
 
 - [x] **Phase 0** — scaffold, Docker, pgvector schema, config
-- [ ] **Phase 1** — ingestion: `llms.txt` → markdown → header-aware chunks → embed → index
-- [ ] **Phase 2** — hybrid retrieval + rerank
-- [ ] **Phase 3** — the LangGraph agent
-- [ ] **Phase 4** — streaming API
+- [x] **Phase 1** — ingestion: sitemap → markdown → header-aware chunks → embed → index
+- [x] **Phase 2** — hybrid retrieval: dense + lexical arms, RRF fusion, cross-encoder rerank
+- [x] **Phase 3** — the LangGraph agent: triage → expand → retrieve → grade (CRAG) → generate → verify
+- [x] **Phase 4** — streaming API: FastAPI + SSE over the graph (`/chat`, `/health`, `/history`)
 - [ ] **Phase 5** — frontend with live graph trace
 - [ ] **Phase 6** — evals + ablation table
 - [ ] **Phase 7** — tests, CI, deploy

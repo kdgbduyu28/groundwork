@@ -37,6 +37,12 @@ class Settings(BaseSettings):
     dense_model: str = "BAAI/bge-base-en-v1.5"
     dense_dimensions: int = 768
     rerank_model: str = "Xenova/ms-marco-MiniLM-L-6-v2"
+    # fastembed downloads ~0.5-1GB of ONNX weights here. Defaults onto the
+    # external SSD to keep the near-full internal disk clear; reviewers on
+    # another machine set GROUNDWORK_MODEL_CACHE_DIR (or let fastembed default).
+    model_cache_dir: str = Field(
+        default="/Volumes/SSD/groundwork-models", alias="GROUNDWORK_MODEL_CACHE_DIR"
+    )
 
     # --- Chunking ---------------------------------------------------------------
     chunk_target_tokens: int = 512
@@ -48,6 +54,8 @@ class Settings(BaseSettings):
     retrieval_candidates: int = 40
     rerank_top_k: int = 8
     rrf_k: int = 60
+    # How many rewrites the expand node adds to the original query before fusion.
+    query_expansions: int = 3
 
     # Ablation switches. The README's ablation table is produced by flipping these.
     use_sparse_arm: bool = True
@@ -61,8 +69,22 @@ class Settings(BaseSettings):
     max_regenerations: int = 1
 
     # --- Corpus -----------------------------------------------------------------
-    llms_txt_url: str = "https://docs.langchain.com/llms.txt"
+    # The LangGraph/LangChain OSS docs live under docs.langchain.com/oss/python/*
+    # and each page is served as clean markdown at <url>.md. The root llms.txt
+    # there indexes only LangSmith + API-reference pages, so the sitemap is the
+    # canonical way to enumerate the OSS docs. ~190 pages.
+    sitemap_url: str = "https://docs.langchain.com/sitemap.xml"
+    corpus_url_prefix: str = "https://docs.langchain.com/oss/python/"
     ingest_concurrency: int = 8
+
+    # --- API --------------------------------------------------------------------
+    # Comma-separated browser origins allowed to call the streaming API. The
+    # Next.js dev server is :3000; override for a deployed frontend.
+    api_cors_origins: str = Field(default="http://localhost:3000", alias="GROUNDWORK_CORS_ORIGINS")
+
+    @property
+    def cors_origins(self) -> list[str]:
+        return [o.strip() for o in self.api_cors_origins.split(",") if o.strip()]
 
     @property
     def sync_database_url(self) -> str:
