@@ -1,0 +1,225 @@
+# Groundwork golden set.
+#
+# Each `retrieve` item names the page(s) that answer it — `relevant` paths are
+# relative to https://docs.langchain.com/oss/python/ — and an `evidence` string
+# that appears verbatim on at least one of them. The evidence is how the labels
+# were checked, and `groundwork eval --check-labels` re-checks it against the
+# live docs so a drifted page shows up as a broken label, not a mystery metric.
+#
+# Labels are page-level on purpose: anchors change with every heading edit.
+# `direct` / `refuse` items score triage and never touch retrieval.
+#
+# Phrasing mixes the exact API name (lexical-friendly), plain-language
+# paraphrase (dense-friendly), and follow-up-style shorthand, so no single arm
+# can win the table on its own.
+
+items:
+  # --- Persistence & memory ---------------------------------------------------
+  - id: persist-state
+    question: How do I make a graph remember the conversation between invocations?
+    relevant: [langgraph/persistence, langgraph/checkpointers, langgraph/add-memory]
+    evidence: thread_id
+  - id: checkpointer-vs-store
+    question: What's the difference between a checkpointer and a store?
+    relevant: [langgraph/persistence, langgraph/stores]
+    evidence: "Checkpointer vs. store"
+  - id: durability-modes
+    question: What durability modes can I pick when a graph writes checkpoints?
+    relevant: [langgraph/checkpointers]
+    evidence: durability="sync"
+  - id: postgres-checkpointer
+    question: How do I use PostgresSaver in production, and does it need a setup call?
+    relevant: [langgraph/add-memory, langgraph/checkpointers]
+    evidence: checkpointer.setup()
+  - id: trim-history
+    question: My message history is too long for the context window — how do I trim it?
+    relevant: [langgraph/add-memory, langchain/short-term-memory]
+    evidence: trim_messages
+  - id: delete-messages
+    question: How do I permanently delete messages from graph state?
+    relevant: [langgraph/add-memory, langchain/short-term-memory]
+    evidence: RemoveMessage
+  - id: summarize-history
+    question: Can I summarize earlier messages instead of dropping them?
+    relevant: [langgraph/add-memory, langchain/short-term-memory, langchain/middleware/built-in]
+    evidence: Summarize messages
+  - id: store-semantic-search
+    question: How do I enable semantic search over memories in a LangGraph store?
+    relevant: [langgraph/stores, langgraph/add-memory]
+    evidence: Semantic search
+  - id: long-term-memory-tools
+    question: How can an agent's tools read and write long-term memory?
+    relevant: [langchain/long-term-memory, langgraph/add-memory]
+    evidence: Write long-term memory from tools
+
+  # --- Human-in-the-loop ----------------------------------------------------------
+  - id: interrupt-resume
+    question: How do I pause a graph to wait for human approval and then resume it?
+    relevant: [langgraph/interrupts]
+    evidence: Command(resume=
+  - id: interrupt-try-except
+    question: Why does my interrupt not work when it's inside a try/except block?
+    relevant: [langgraph/interrupts]
+    evidence: Do not wrap `interrupt` calls in try/except
+  - id: hitl-middleware
+    question: How do I require approval before an agent runs certain tools?
+    relevant: [langchain/human-in-the-loop, deepagents/human-in-the-loop]
+    evidence: HumanInTheLoopMiddleware
+
+  # --- Streaming --------------------------------------------------------------
+  - id: stream-modes
+    question: What stream modes does LangGraph support?
+    relevant: [langgraph/streaming]
+    evidence: '"custom"'
+  - id: stream-tokens
+    question: How do I stream LLM tokens out of a node as they're generated?
+    relevant: [langgraph/streaming, langchain/streaming]
+    evidence: '"messages"'
+  - id: stream-custom-data
+    question: How do I send custom progress updates from inside a node while it runs?
+    relevant: [langgraph/streaming, langchain/streaming]
+    evidence: get_stream_writer
+  - id: stream-subgraphs
+    question: How do I include subgraph outputs when streaming?
+    relevant: [langgraph/streaming, langgraph/use-subgraphs]
+    evidence: subgraphs=True
+
+  # --- Graph API --------------------------------------------------------------
+  - id: reducers
+    question: What is a reducer and how do I use one on a state key?
+    relevant: [langgraph/graph-api, langgraph/use-graph-api]
+    evidence: reducer
+  - id: send-api
+    question: How do I fan out to a variable number of parallel nodes, map-reduce style?
+    relevant: [langgraph/graph-api, langgraph/use-graph-api]
+    evidence: Send(
+  - id: command-vs-edges
+    question: When should a node return a Command instead of using a conditional edge?
+    relevant: [langgraph/graph-api, langgraph/use-graph-api]
+    evidence: Command
+  - id: runtime-context
+    question: How do I pass a user ID or other run-scoped config into my nodes?
+    relevant: [langgraph/graph-api, langgraph/use-graph-api, concepts/context]
+    evidence: context_schema
+  - id: recursion-limit
+    question: What is the recursion limit and how do I change it?
+    relevant: [langgraph/graph-api, langgraph/use-graph-api]
+    evidence: recursion_limit
+  - id: retry-policy
+    question: How do I automatically retry a node that fails?
+    relevant: [langgraph/use-graph-api, langgraph/fault-tolerance]
+    evidence: RetryPolicy
+  - id: node-timeouts
+    question: Can I set a timeout on a node that hangs?
+    relevant: [langgraph/fault-tolerance, langgraph/use-graph-api]
+    evidence: timeout
+  - id: node-caching
+    question: How do I cache a node's results so it doesn't recompute?
+    relevant: [langgraph/use-graph-api, langgraph/use-functional-api]
+    evidence: CachePolicy
+  - id: visualize-graph
+    question: How can I visualize my graph?
+    relevant: [langgraph/use-graph-api, langgraph/graph-api]
+    evidence: Visualization
+  - id: subgraph-state
+    question: How does a subgraph share state with its parent graph?
+    relevant: [langgraph/use-subgraphs]
+    evidence: Define subgraph communication
+
+  # --- Functional API & runtime -------------------------------------------------
+  - id: entrypoint-vs-task
+    question: In the Functional API, what's the difference between @entrypoint and @task?
+    relevant: [langgraph/functional-api, langgraph/use-functional-api]
+    evidence: "@entrypoint"
+  - id: task-idempotency
+    question: Why should functional API tasks be idempotent?
+    relevant: [langgraph/functional-api]
+    evidence: Idempotency
+  - id: graph-or-functional
+    question: Should I use the Graph API or the Functional API?
+    relevant: [langgraph/choosing-apis, langgraph/functional-api]
+    evidence: Quick decision guide
+  - id: pregel
+    question: What execution model does LangGraph's Pregel runtime follow?
+    relevant: [langgraph/pregel]
+    evidence: Bulk Synchronous Parallel
+  - id: time-travel
+    question: How do I replay a past run or fork it from an earlier checkpoint?
+    relevant: [langgraph/use-time-travel]
+    evidence: checkpoint_id
+
+  # --- Tooling & deployment ---------------------------------------------------
+  - id: unit-test-nodes
+    question: How do I unit test individual nodes of a graph?
+    relevant: [langgraph/test, langchain/test/unit-testing]
+    evidence: Testing individual nodes and edges
+  - id: langgraph-json
+    question: What goes in langgraph.json?
+    relevant: [langgraph/application-structure, langgraph/local-server]
+    evidence: langgraph.json
+  - id: tracing
+    question: How do I turn on LangSmith tracing for my graph?
+    relevant: [langgraph/observability, langchain/observability]
+    evidence: LANGSMITH_TRACING
+
+  # --- LangChain agents ---------------------------------------------------------
+  - id: create-agent
+    question: How do I create a tool-calling agent with LangChain?
+    relevant: [langchain/agents, langchain/quickstart]
+    evidence: create_agent
+  - id: structured-output-strategies
+    question: What's the difference between ToolStrategy and ProviderStrategy for structured output?
+    relevant: [langchain/structured-output]
+    evidence: ProviderStrategy
+  - id: custom-middleware
+    question: How do I write middleware that runs before every model call?
+    relevant: [langchain/middleware/custom, langchain/middleware/overview]
+    evidence: before_model
+  - id: pii-guardrail
+    question: How do I stop an agent from leaking personal information like emails?
+    relevant: [langchain/guardrails, langchain/middleware/built-in]
+    evidence: PIIMiddleware
+  - id: mcp-tools
+    question: How do I give an agent tools from an MCP server?
+    relevant: [langchain/mcp, langchain/mcp/tools, langchain/tools]
+    evidence: langchain-mcp-adapters
+  - id: tool-runtime
+    question: How can a tool access the agent's state or runtime context?
+    relevant: [langchain/tools, langchain/runtime]
+    evidence: ToolRuntime
+
+  # --- Deep Agents ----------------------------------------------------------------
+  - id: deep-agent-subagents
+    question: How do deep agents delegate work to subagents?
+    relevant: [deepagents/subagents, deepagents/overview]
+    evidence: task
+  - id: deep-agent-skills
+    question: How do I give a deep agent skills from a SKILL.md file?
+    relevant: [deepagents/skills]
+    evidence: SKILL.md
+
+  # --- Triage: no retrieval ---------------------------------------------------
+  - id: greet
+    question: hi there!
+    route: direct
+  - id: thanks
+    question: thanks, that helped
+    route: direct
+  - id: capabilities
+    question: what can you help me with?
+    route: direct
+  - id: weather
+    question: What's the weather in Paris right now?
+    route: refuse
+  - id: other-framework
+    question: How do I center a div with CSS grid?
+    route: refuse
+  - id: poem
+    question: Write me a poem about my cat.
+    route: refuse
+  - id: stock
+    question: Should I buy Nvidia stock?
+    route: refuse
+  - id: recipe
+    question: Give me a recipe for banana bread.
+    route: refuse
