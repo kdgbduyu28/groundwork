@@ -54,3 +54,18 @@ def test_make_page_strips_and_hashes() -> None:
     assert page.title == "Persistence"
     assert page.markdown == "# Persistence\n\nBody."
     assert page.content_hash == content_hash("# Persistence\n\nBody.")
+
+
+def test_only_transient_failures_are_retried() -> None:
+    import httpx
+
+    from groundwork.ingest.fetch import is_transient
+
+    def status(code: int) -> httpx.HTTPStatusError:
+        req = httpx.Request("GET", "https://x")
+        return httpx.HTTPStatusError("", request=req, response=httpx.Response(code, request=req))
+
+    assert is_transient(status(503)) and is_transient(status(429))
+    assert not is_transient(status(404))  # a missing page won't appear on retry
+    assert is_transient(httpx.ConnectTimeout("slow"))
+    assert not is_transient(ValueError("bug"))

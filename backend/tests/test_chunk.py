@@ -6,6 +6,7 @@ from __future__ import annotations
 from groundwork.ingest.chunk import (
     _split_sections,
     chunk_markdown,
+    clean_markdown,
     embed_text,
     slugify,
     strip_boilerplate,
@@ -110,3 +111,81 @@ def test_slugify() -> None:
     assert slugify("AsyncPostgresSaver") == "asyncpostgressaver"
     assert slugify("PostgresSaver: `thread_id` too long") == "postgressaver-thread_id-too-long"
     assert slugify("  Next steps  ") == "next-steps"
+
+
+# The shape of the real Mintlify .md pages (see docs.langchain.com/oss/python/*.md).
+MDX = """\
+# Persistence
+
+<a id="checkpoints" />
+
+<a id="threads" />
+
+Intro.
+
+<Tip>
+  Checkpointers need a thread_id.
+</Tip>
+
+<Accordion title="Example: using Postgres checkpointer">
+  <Tabs>
+    <Tab title="Async">
+      ```python theme={"theme":{"light":"catppuccin-latte","dark":"catppuccin-mocha"}}
+      saver = AsyncPostgresSaver()  # [!code highlight]
+      conn = connect()  # reused below [!code focus]
+      <NotAComponent>
+      ```
+    </Tab>
+  </Tabs>
+</Accordion>
+"""
+
+
+def test_clean_markdown_strips_site_markup() -> None:
+    out = clean_markdown(MDX)
+    assert "catppuccin" not in out
+    assert "<a id=" not in out
+    assert "<Tip>" not in out and "</Accordion>" not in out and "<Tabs>" not in out
+    assert "[!code" not in out
+    assert "conn = connect()  # reused below" in out  # the real comment stays
+    assert "Checkpointers need a thread_id." in out  # wrapped content survives
+
+
+def test_clean_markdown_keeps_titles_of_titled_wrappers() -> None:
+    out = clean_markdown(MDX)
+    assert "**Example: using Postgres checkpointer**" in out
+    assert "**Async**" in out
+
+
+def test_clean_markdown_leaves_code_alone() -> None:
+    out = clean_markdown(MDX)
+    assert "saver = AsyncPostgresSaver()" in out
+    assert "<NotAComponent>" in out  # looks like JSX, but it's inside a fence
+    assert "```python" in out
+
+
+def test_longer_fence_contains_shorter_one() -> None:
+    # CommonMark: a ```` fence is only closed by ```` (or longer), so the ```
+    # lines inside are code, and the `# not a heading` line is not a heading.
+    md = "# Page\n\n````md\n```python\n# not a heading\n```\n````\n\n## Real\n\nText.\n"
+    paths = [s.heading_path for s in _split_sections(md)]
+    assert ("Page", "not a heading") not in paths
+    assert ("Page", "Real") in paths
+
+
+def test_fence_with_info_string_does_not_close() -> None:
+    md = "# P\n\n```\n```python\n# still code\n```\n\n## After\n"
+    # The bare ``` opens; "```python" has an info string so it can't close it;
+    # the next bare ``` does. So "# still code" stays code.
+    paths = [s.heading_path for s in _split_sections(md)]
+    assert ("P", "still code") not in paths
+    assert ("P", "After") in paths
+
+
+def test_inline_components_stripped_from_headings_but_not_code() -> None:
+    md = '# Page\n\n## <Icon icon="download" size={20} /> Install\n\nUse `<Suspense />` here.\n'
+    out = clean_markdown(md)
+    assert "## Install" in out
+    assert "`<Suspense />`" in out
+    paths = [s.heading_path for s in _split_sections(out)]
+    assert ("Page", "Install") in paths

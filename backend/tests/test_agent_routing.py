@@ -19,8 +19,9 @@ def _deps(**overrides: object) -> SimpleNamespace:
     return SimpleNamespace(settings=Settings(anthropic_api_key="test", **overrides))
 
 
-def test_triage_routes_retrieve_into_pipeline() -> None:
-    assert route_after_triage({"route": "retrieve"}) == "expand"  # type: ignore[arg-type]
+def test_triage_routes_retrieve_straight_to_search() -> None:
+    # triage writes the first query set itself; expand is only the CRAG retry.
+    assert route_after_triage({"route": "retrieve"}) == "retrieve"  # type: ignore[arg-type]
 
 
 def test_triage_short_circuits_direct_and_refuse() -> None:
