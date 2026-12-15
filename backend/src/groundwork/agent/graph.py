@@ -1,11 +1,11 @@
 """Assemble the LangGraph agent.
 
-    START → triage ─direct/refuse────────────────────────────────► END
-              │ retrieve
+    START → triage ─direct/refuse──────────────────────────────────────► END
+              │ retrieve (standalone question + first query rewrites)
               ▼
-            expand → retrieve → grade ─sufficient──► generate → verify ─ok──► finalize → END
-              ▲                   │ insufficient (retry)          ▲   │ unsupported (regen)
-              └───────────────────┘                              └───┘
+           retrieve → grade ─sufficient──► generate → verify ─ok──► finalize → END
+              ▲         │ insufficient (retry)  ▲        │ unsupported (regen)
+              └─ expand ┘                       └────────┘
 
 Both cycles are bounded in `config.py` (`max_retrieval_attempts`,
 `max_regenerations`); `nodes.route_after_grade` / `route_after_verify` enforce
@@ -27,16 +27,26 @@ from groundwork.config import Settings
 from groundwork.retrieval import HybridRetriever
 
 
-def build_agent(settings: Settings, checkpointer: Any | None = None) -> Any:
+def build_agent(
+    settings: Settings,
+    checkpointer: Any | None = None,
+    *,
+    retriever: HybridRetriever | None = None,
+    connect: nodes.Connect | None = None,
+    models: dict[str, Any] | None = None,
+) -> Any:
     """Build and compile the agent graph. Models load lazily on first call.
 
     Returns a compiled LangGraph runnable (typed loosely to avoid pinning the
     library's generic arity). `checkpointer` is a LangGraph ``BaseCheckpointSaver``.
+    `retriever`, `connect` and `models` are injectable so the API can share one
+    warmed-up retriever and a connection pool, and tests can script the models.
     """
     deps = nodes.Deps(
         settings=settings,
-        retriever=HybridRetriever(settings),
-        models=build_models(settings),
+        retriever=retriever or HybridRetriever(settings),
+        models=models or build_models(settings),
+        connect=connect,
     )
 
     builder = StateGraph(AgentState)
@@ -50,7 +60,7 @@ def build_agent(settings: Settings, checkpointer: Any | None = None) -> Any:
 
     builder.add_edge(START, "triage")
     builder.add_conditional_edges(
-        "triage", nodes.route_after_triage, {"expand": "expand", END: END}
+        "triage", nodes.route_after_triage, {"retrieve": "retrieve", END: END}
     )
     builder.add_edge("expand", "retrieve")
     builder.add_edge("retrieve", "grade")

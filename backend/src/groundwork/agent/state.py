@@ -32,6 +32,15 @@ class Source(TypedDict):
     score: float
 
 
+class Citation(TypedDict):
+    """What a finished answer keeps about each source: enough to render and
+    link the ``[n]`` markers when a conversation is reloaded, without the text."""
+
+    title: str
+    heading_path: list[str]
+    citation_url: str
+
+
 class AgentState(TypedDict):
     """State threaded through the graph and persisted per conversation.
 
@@ -41,6 +50,9 @@ class AgentState(TypedDict):
     """
 
     messages: Annotated[list[AnyMessage], add_messages]
+    # The user's message as typed, until triage replaces it with a standalone
+    # rewrite ("what about the async one?" → "How do I use AsyncPostgresSaver?")
+    # that every later node searches, grades and answers against.
     question: str
     # triage
     route: Route | None
@@ -95,10 +107,22 @@ def to_source(chunk: RetrievedChunk) -> Source:
     )
 
 
+def to_citation(source: Source) -> Citation:
+    return Citation(
+        title=source["title"],
+        heading_path=source["heading_path"],
+        citation_url=source["citation_url"],
+    )
+
+
 def format_sources(sources: list[Source]) -> str:
-    """Render chunks as a numbered context block the model cites with ``[n]``."""
+    """Render chunks as a numbered context block the model cites with ``[n]``.
+
+    The heading trail already starts with the page's H1, so it doubles as the
+    title; the bare title is only the fallback for a chunk with no headings.
+    """
     blocks: list[str] = []
     for i, s in enumerate(sources, start=1):
         trail = " > ".join(s["heading_path"]) or s["title"]
-        blocks.append(f"[{i}] {s['title']} — {trail}\n{s['content']}")
+        blocks.append(f"[{i}] {trail}\n{s['content']}")
     return "\n\n".join(blocks) if blocks else "(no chunks retrieved)"

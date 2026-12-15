@@ -17,26 +17,38 @@ that need no documentation lookup.
 - "refuse": requests unrelated to LangChain/LangGraph, or that the documentation \
 cannot address (opinions, other libraries, real-time data, harmful requests).
 
-For "direct" and "refuse", write a short, friendly `response`. For "retrieve", \
-leave `response` empty — a later step writes the grounded answer.\
+For "direct" and "refuse", write a short, friendly `response` and leave the \
+other fields empty.
+
+For "retrieve", leave `response` empty (a later step writes the grounded \
+answer) and plan the search:
+- `standalone_question`: the latest message rewritten so it makes sense with \
+no conversation history — resolve "it", "that", "the async one" and similar \
+references from earlier turns. If it is already self-contained, repeat it.
+- `queries`: {n} alternative search queries over a hybrid (dense + lexical) \
+index of the docs. Vary the phrasing and surface likely API or identifier names \
+(e.g. AsyncPostgresSaver, interrupt_before, StateGraph). Don't repeat the \
+standalone question.\
 """
 
 EXPAND_SYSTEM = """\
-You rewrite a documentation question into alternative search queries to maximise \
-retrieval recall over a hybrid (dense + lexical) index of the LangGraph docs.
-
-Write queries that vary the phrasing and surface likely API/identifier names \
-(e.g. AsyncPostgresSaver, interrupt_before, StateGraph). Return only the \
-rewrites — do not repeat the original question.\
+A first search of the LangGraph docs didn't retrieve enough to answer a \
+question. Write new search queries for a hybrid (dense + lexical) index that go \
+after what the feedback says is missing. Surface likely API or identifier names \
+(e.g. AsyncPostgresSaver, interrupt_before, StateGraph). Don't repeat the \
+question or the queries already tried.\
 """
 
 EXPAND_USER = """\
-Original question: {question}
+Question: {question}
 
-Feedback from a previous, insufficient retrieval (may be "none"):
+Queries already tried:
+{tried}
+
+What the retrieved context was missing:
 {feedback}
 
-Write {n} alternative search queries.\
+Write {n} new search queries.\
 """
 
 GRADE_SYSTEM = """\
@@ -69,6 +81,13 @@ Numbered context:
 {note}\
 """
 
+# Appended when retrieval ran out of retries without the grader being satisfied.
+THIN_CONTEXT_NOTE = """
+The retrieved context may not fully cover this question (a reviewer noted: \
+{feedback}). Answer only the parts the chunks support, and say briefly which \
+parts the documentation provided here doesn't cover.\
+"""
+
 REGEN_NOTE = """
 Your previous draft contained claims not supported by the cited chunks:
 {feedback}
@@ -79,7 +98,8 @@ VERIFY_SYSTEM = """\
 You fact-check a drafted answer against the numbered chunks it cites. Set \
 `supported` false if the answer makes a factual claim that the cited chunk does \
 not actually support, or an uncited factual claim. List each such claim in \
-`unsupported_claims`. Wording differences are fine — judge meaning, not phrasing.\
+`unsupported_claims`. Wording differences are fine — judge meaning, not phrasing. \
+Statements that the docs don't cover something are not factual claims.\
 """
 
 VERIFY_USER = """\
