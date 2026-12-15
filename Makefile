@@ -17,11 +17,15 @@ down: ## Stop Postgres
 psql: ## Open a psql shell against the groundwork DB
 	./backend/scripts/pg.sh psql
 
+migrate: ## Apply schema.sql to an existing database (idempotent upgrade)
+	./backend/scripts/pg.sh migrate
+
 reset: ## Destroy the database and recreate it from schema.sql
 	./backend/scripts/pg.sh reset
 
-install: ## Install backend deps
+install: ## Install backend + frontend deps
 	cd backend && uv sync
+	cd frontend && npm install
 
 ingest: ## Fetch the docs corpus, chunk, embed, and index into pgvector
 	cd backend && uv run groundwork ingest
@@ -38,19 +42,30 @@ api: ## Run the FastAPI server on :8000
 web: ## Run the Next.js frontend on :3000
 	cd frontend && npm run dev
 
-test: ## Run the test suite
+web-build: ## Static export of the frontend into frontend/out/
+	cd frontend && npm run build
+
+test: ## Run the test suites (DB tests skip if Postgres is down)
 	cd backend && uv run pytest -q
+	cd frontend && npm test
 
 lint: ## Lint and typecheck
 	cd backend && uv run ruff check . && uv run ruff format --check . && uv run mypy src
+	cd frontend && npm run typecheck
 
 fmt: ## Autoformat
 	cd backend && uv run ruff format . && uv run ruff check --fix .
 
-eval: ## Run the full golden-set evaluation
+eval: ## Score the full agent on the golden set (uses the API)
 	cd backend && uv run groundwork eval
 
-ablation: ## Run the ablation sweep that produces the README table
-	cd backend && uv run groundwork eval --ablation
+eval-retrieval: ## Score retrieval only — free, no API key
+	cd backend && uv run groundwork eval --ablation --retrieval-only
 
-.PHONY: help init up down psql reset install ingest search ask api web test lint fmt eval ablation
+ablation: ## Run the ablation sweep and write the README table
+	cd backend && uv run groundwork eval --ablation --write-readme
+
+labels: ## Re-check the golden set's labels against the live docs
+	cd backend && uv run groundwork eval --check-labels
+
+.PHONY: help init up down psql migrate reset install ingest search ask api web web-build test lint fmt eval eval-retrieval ablation labels

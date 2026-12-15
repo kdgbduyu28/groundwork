@@ -3,8 +3,8 @@
 #
 # The database lives on an external SSD (kept off the near-full internal disk)
 # and runs from the binaries bundled with Postgres.app. This script is the
-# single entry point the Makefile drives — `up`, `down`, `status`, `psql`,
-# `reset`.
+# single entry point the Makefile drives — `init`, `up`, `down`, `status`,
+# `psql`, `migrate`, `reset`.
 #
 # Reviewers on a different machine: point PGDATA anywhere with space, or run the
 # equivalent `docker compose up` (see docker-compose.yml) — the schema and DSN
@@ -49,13 +49,18 @@ case "${1:-}" in
     shift
     exec "$PGBIN/psql" -p "$PGPORT" -U "$PGUSER" -d "$PGDB" "$@"
     ;;
+  migrate)
+    # schema.sql is idempotent: re-applying it upgrades an existing database.
+    "$PGBIN/psql" -p "$PGPORT" -U "$PGUSER" -d "$PGDB" -v ON_ERROR_STOP=1 -q -f "$SCHEMA"
+    echo "schema up to date"
+    ;;
   reset)
     "$0" down || true
     rm -rf "$PGDATA"
     "$0" init
     ;;
   *)
-    echo "usage: $0 {init|up|down|status|psql|reset}" >&2
+    echo "usage: $0 {init|up|down|status|psql|migrate|reset}" >&2
     exit 1
     ;;
 esac

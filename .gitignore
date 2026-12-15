@@ -1,6 +1,7 @@
 # Secrets
 .env
-.env.local
+.env.*
+!.env.example
 
 # Python
 __pycache__/
@@ -25,8 +26,13 @@ node_modules/
 .next/
 out/
 frontend/.env*.local
+frontend/build/
+dist/
 
 # OS / editor
 .DS_Store
 .idea/
 *.swp
+
+# TypeScript incremental build info
+*.tsbuildinfo

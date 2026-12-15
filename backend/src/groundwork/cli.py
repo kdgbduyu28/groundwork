@@ -1,7 +1,7 @@
 """Groundwork command-line interface.
 
-Thin Typer wrapper. Each subcommand is implemented in its own module as the
-corresponding phase lands; this file only wires them up and validates config.
+Thin Typer wrapper. Each subcommand is implemented in its own module; this
+file only wires them up and validates config.
 """
 
 from __future__ import annotations
@@ -18,8 +18,6 @@ app = typer.Typer(
     add_completion=False,
 )
 console = Console()
-
-_PENDING = "[yellow]not implemented yet[/] — lands in {phase}."
 
 
 @app.command()
@@ -117,7 +115,10 @@ def _run_turn(graph: object, question: str, thread: str) -> None:
             trace.extend(update.keys())
     state = graph.get_state(config).values  # type: ignore[attr-defined]
 
-    console.print(f"[dim]{state.get('route')} · {' → '.join(trace)}[/]\n")
+    console.print(f"[dim]{state.get('route')} · {' → '.join(trace)}[/]")
+    if state.get("route") == "retrieve" and state.get("question") != question:
+        console.print(f"[dim]searched as: {state.get('question')}[/]")
+    console.print()
     console.print(state.get("answer") or "[yellow](no answer)[/]")
 
     chunks = state.get("chunks") or []
@@ -166,10 +167,87 @@ def ask(
 
 
 @app.command()
-def eval(ablation: bool = typer.Option(False, help="Run the full ablation sweep.")) -> None:
-    """Run the golden-set evaluation."""
-    console.print(_PENDING.format(phase="Phase 6"))
-    raise typer.Exit(1)
+def eval(
+    ablation: bool = typer.Option(False, help="Run every row of the ablation ladder."),
+    retrieval_only: bool = typer.Option(
+        False, "--retrieval-only", help="Skip the LLM rows: free, no API key needed."
+    ),
+    limit: int | None = typer.Option(None, help="Evaluate only the first N golden items."),
+    workers: int = typer.Option(4, help="Concurrent questions for agent rows."),
+    write_readme: bool = typer.Option(False, help="Update the README's ablation table."),
+    check_labels: bool = typer.Option(
+        False, "--check-labels", help="Re-verify golden labels against the live docs, then exit."
+    ),
+) -> None:
+    """Score the golden set: retrieval hit@k/MRR, and for agent rows faithfulness + cost.
+
+    Default is one row, the full agent. `--ablation` runs the whole ladder
+    (dense → +lexical → +rerank → +query rewriting → +CRAG) and prints the
+    README table; `--retrieval-only` limits either to the no-LLM rows.
+    """
+    import os
+
+    from groundwork.evals import report, runner
+    from groundwork.evals.dataset import check_labels as verify_labels
+    from groundwork.evals.dataset import load_golden
+
+    settings = get_settings()
+    items = load_golden()
+    if limit is not None:
+        items = items[:limit]
+
+    if check_labels:
+        problems = verify_labels(items, settings)
+        for p in problems:
+            console.print(f"[red]✗[/] {p}")
+        console.print(f"{len(items)} items checked, {len(problems)} problem(s).")
+        raise typer.Exit(1 if problems else 0)
+
+    if ablation:
+        configs = runner.ABLATION
+    else:
+        configs = [runner.RETRIEVAL_DEFAULT if retrieval_only else runner.DEFAULT]
+    if retrieval_only:
+        configs = [c for c in configs if not c.agent]
+    if any(c.agent for c in configs) and not (
+        settings.anthropic_api_key or os.environ.get("ANTHROPIC_API_KEY")
+    ):
+        console.print("[red]✗[/] agent rows need ANTHROPIC_API_KEY (or pass --retrieval-only).")
+        raise typer.Exit(1)
+
+    evaluator = runner.Evaluator(settings)
+    results = []
+    for config in configs:
+        n = sum(1 for i in items if config.agent or i.route == "retrieve")
+        with console.status(f"[bold]{config.name}[/] — 0/{n}") as status:
+            done = 0
+
+            def tick(_: runner.ItemResult, name: str = config.name, total: int = n) -> None:
+                nonlocal done
+                done += 1
+                status.update(f"[bold]{name}[/] — {done}/{total}")
+
+            result = evaluator.run(config, items, workers=workers, on_item=tick)
+        results.append(result)
+        errors = [i for i in result.items if i.error]
+        console.print(
+            f"[green]✓[/] {config.name}" + (f" ([red]{len(errors)} errors[/])" if errors else "")
+        )
+        for i in errors[:3]:
+            console.print(f"    [dim]{i.id}: {i.error}[/]")
+
+    table = report.markdown_table(results)
+    note = report.footnote(results, len(items))
+    console.print()
+    console.print(table)
+    console.print(f"[dim]{note}[/]")
+    path = report.write_json(results, settings)
+    console.print(f"\n[dim]per-question results: {path}[/]")
+    if write_readme:
+        if report.update_readme(table, note):
+            console.print("[green]✓[/] README table updated")
+        else:
+            console.print("[yellow]README has no ablation markers; table not written[/]")
 
 
 if __name__ == "__main__":

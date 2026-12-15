@@ -27,6 +27,7 @@ from typing import Any
 import psycopg
 
 from groundwork.config import Settings
+from groundwork.ingest.chunk import with_trail
 from groundwork.ingest.embed import Embedder
 from groundwork.retrieval.fusion import reciprocal_rank_fusion
 from groundwork.retrieval.reranker import Reranker
@@ -64,6 +65,12 @@ _LEXICAL_SQL = f"""
 """
 
 
+# HNSW is approximate: it explores `ef_search` candidates (pgvector default 40)
+# and returns the best of those. Asking for LIMIT 40 from a 40-wide search
+# silently returns fewer/worse neighbours, so widen it well past the limit.
+_EF_SEARCH_SQL = "SELECT set_config('hnsw.ef_search', %s, false)"
+
+
 class HybridRetriever:
     """Runs the hybrid pipeline. Models load lazily on first retrieval."""
 
@@ -77,12 +84,20 @@ class HybridRetriever:
         self._embedder = embedder or Embedder(settings.dense_model, settings.model_cache_dir)
         self._reranker = reranker or Reranker(settings.rerank_model, settings.model_cache_dir)
 
-    def retrieve(self, conn: psycopg.Connection, queries: list[str]) -> RetrievalResult:
+    def warmup(self) -> None:
+        """Load the ONNX models now rather than on the first request."""
+        self._embedder.load()
+        if self._settings.use_reranker:
+            self._reranker.load()
+
+    def retrieve(
+        self, conn: psycopg.Connection, queries: list[str], rerank_query: str | None = None
+    ) -> RetrievalResult:
         """Retrieve for one or more query variants.
 
-        `queries[0]` is treated as canonical: it's the string the reranker scores
-        against, so the caller should pass the user's original question first and
-        any expansions after.
+        The reranker scores every candidate against a single string:
+        `rerank_query` if given, else `queries[0]` — so the caller should pass
+        the user's question there and treat the variants as recall aids.
         """
         if not queries:
             raise ValueError("retrieve() needs at least one query")
@@ -95,6 +110,7 @@ class HybridRetriever:
 
         query_vecs = self._embedder.embed_query(queries)
         with conn.cursor() as cur:
+            cur.execute(_EF_SEARCH_SQL, (str(max(100, 2 * settings.retrieval_candidates)),))
             for query, vec in zip(queries, query_vecs, strict=True):
                 dense_ids = self._run_arm(
                     cur, _DENSE_SQL, {"vec": vec, "limit": settings.retrieval_candidates}, registry
@@ -120,7 +136,12 @@ class HybridRetriever:
         shortlist = [registry[cid] for cid, _ in fused[: settings.retrieval_candidates]]
 
         if settings.use_reranker and shortlist:
-            scores = self._reranker.rerank(queries[0], [c.content for c in shortlist])
+            # Score the same trail-prefixed text the dense arm embedded: a chunk
+            # whose body never restates its topic still reads as on-topic.
+            scores = self._reranker.rerank(
+                rerank_query or queries[0],
+                [with_trail(c.heading_path, c.content) for c in shortlist],
+            )
             for chunk, score in zip(shortlist, scores, strict=True):
                 chunk.rerank_score = float(score)
             shortlist.sort(key=lambda c: c.rerank_score or 0.0, reverse=True)

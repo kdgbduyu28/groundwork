@@ -5,10 +5,17 @@ than by a blind character window: each chunk carries the heading trail it came
 from (`heading_path`), which we prepend to the embedded text so a chunk knows
 its own context and which we use to deep-link citations back to the source.
 
-Two things that a naive splitter gets wrong and this one handles:
+Three things that a naive splitter gets wrong and this one handles:
 
+* **Site markup.** The pages are Mintlify MDX: every code fence carries a
+  ``theme={...}`` blob, sections open with runs of ``<a id=... />`` anchors, and
+  content sits inside ``<Tabs>``/``<Accordion>``/``<Tip>`` wrappers. Left in,
+  that markup is embedded and full-text indexed with every chunk that touches it
+  ("catppuccin" becomes a corpus-wide term). ``clean_markdown`` strips it, keeping
+  the ``title`` of titled wrappers (``<Tab title="Async">``) since that's content.
 * **Fenced code.** A ``# comment`` or ``#!/usr/bin/env`` line inside a ```` ```python ````
-  block is not a heading. Heading detection is suspended inside fences.
+  block is not a heading. Heading detection (and markup cleaning) is suspended
+  inside fences, tracked per CommonMark so a ```` ```` ```` fence can contain ```` ``` ````.
 * **Section size.** A section longer than the target is split into overlapping
   pieces; short sibling sections are packed together up to the target so we
   don't emit a chunk per two-line subsection.
@@ -21,13 +28,30 @@ in the right ballpark.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass
 
 _HEADING_RE = re.compile(r"^(#{1,6})\s+(.*\S)\s*$")
-_FENCE_RE = re.compile(r"^\s*(```|~~~)")
+# Opening or closing fence: a run of 3+ backticks or tildes, then the info string.
+_FENCE_RE = re.compile(r"^(\s*)(`{3,}|~{3,})(.*)$")
+_THEME_RE = re.compile(r"\s*theme=\{.*\}\s*$")
+# Mintlify line annotations inside code: `x = 1  # [!code highlight]`, or
+# appended to a real comment: `x = 1  # why [!code highlight]`.
+_CODE_ANNOTATION_RE = re.compile(r"\s*(?:(?:#|//)\s*)?\[!code [^\]]*\]")
+# Inline self-closing components in prose or headings: `## <Icon icon="x" /> Install`.
+_INLINE_COMPONENT_RE = re.compile(r"<[A-Z][A-Za-z]*(?:\s[^<>]*)?/>\s*")
+_ANCHOR_LINE_RE = re.compile(r"^\s*<a\s+id=\"[^\"]*\"\s*/>\s*$")
+# A JSX component tag at the start of a line: <Tip>, </Tabs>, <Tab title="Async">.
+_COMPONENT_RE = re.compile(r"^\s*<(/?)([A-Z][A-Za-z]*)((?:\s[^<>]*)?)/?>")
+_TITLE_ATTR_RE = re.compile(r"\btitle=\"([^\"]+)\"")
+_BLANK_RUN_RE = re.compile(r"\n{3,}")
 _SLUG_STRIP_RE = re.compile(r"[^a-z0-9_]+")
 
 HeadingPath = tuple[str, ...]
+
+# Bump when chunking output changes for the same input; it's part of the index
+# fingerprint, so the next ingest re-chunks every page (see ingest.pipeline).
+CHUNKER_VERSION = 3
 
 
 @dataclass(frozen=True)
@@ -49,6 +73,63 @@ def estimate_tokens(text: str) -> int:
 def slugify(text: str) -> str:
     """Lowercase hyphen slug, matching the anchor style docs.langchain.com uses."""
     return _SLUG_STRIP_RE.sub("-", text.lower()).strip("-")
+
+
+def _mark_code(lines: list[str]) -> Iterator[tuple[str, bool]]:
+    """Yield (line, is_code) — fence delimiters themselves count as code.
+
+    CommonMark closing rule: same fence character, at least as long as the
+    opener, and no info string. So a ```` ```` ```` block can show a ``` example.
+    """
+    fence: str | None = None
+    for line in lines:
+        m = _FENCE_RE.match(line)
+        if fence is None:
+            if m:
+                fence = m.group(2)
+            yield line, fence is not None
+        else:
+            if (
+                m
+                and m.group(2)[0] == fence[0]
+                and len(m.group(2)) >= len(fence)
+                and not m.group(3).strip()
+            ):
+                fence = None
+            yield line, True
+
+
+def clean_markdown(markdown: str) -> str:
+    """Strip Mintlify site markup outside code fences (see module docstring)."""
+    out: list[str] = []
+    for line, is_code in _mark_code(markdown.split("\n")):
+        if is_code:
+            fence = _FENCE_RE.match(line)
+            out.append(_THEME_RE.sub("", line) if fence else _CODE_ANNOTATION_RE.sub("", line))
+            continue
+        if _ANCHOR_LINE_RE.match(line):
+            continue
+        comp = _COMPONENT_RE.match(line)
+        if comp:
+            closing, attrs = comp.group(1), comp.group(3)
+            title = None if closing else _TITLE_ATTR_RE.search(attrs)
+            rest = line[comp.end() :].strip()
+            if title:
+                out.append(f"**{title.group(1)}**")
+            if rest:
+                out.append(rest)
+            continue
+        out.append(_strip_inline_components(line))
+    return _BLANK_RUN_RE.sub("\n\n", "\n".join(out))
+
+
+def _strip_inline_components(line: str) -> str:
+    """Drop `<Icon ... />`-style tags, but never inside `inline code`."""
+    if "/>" not in line:
+        return line
+    parts = line.split("`")
+    parts[::2] = [_INLINE_COMPONENT_RE.sub("", p) for p in parts[::2]]
+    return "`".join(parts)
 
 
 def strip_boilerplate(markdown: str) -> str:
@@ -77,26 +158,14 @@ def _split_sections(markdown: str) -> list[_Section]:
     sections: list[_Section] = []
     buf: list[str] = []
     path: HeadingPath = ()
-    in_fence = False
-    fence: str | None = None
 
     def flush() -> None:
         text = "\n".join(buf).strip()
         if text:
             sections.append(_Section(path, text))
 
-    for line in markdown.split("\n"):
-        fence_match = _FENCE_RE.match(line)
-        if fence_match:
-            marker = fence_match.group(1)
-            if not in_fence:
-                in_fence, fence = True, marker
-            elif marker == fence:
-                in_fence, fence = False, None
-            buf.append(line)
-            continue
-
-        heading = None if in_fence else _HEADING_RE.match(line)
+    for line, is_code in _mark_code(markdown.split("\n")):
+        heading = None if is_code else _HEADING_RE.match(line)
         if heading:
             flush()
             level, text = len(heading.group(1)), heading.group(2).strip()
@@ -164,7 +233,7 @@ def _split_oversized(text: str, target: int, overlap: int) -> list[str]:
 
 def chunk_markdown(markdown: str, target_tokens: int, overlap_tokens: int) -> list[Chunk]:
     """Chunk a page into heading-scoped, roughly `target_tokens`-sized chunks."""
-    sections = _split_sections(strip_boilerplate(markdown))
+    sections = _split_sections(clean_markdown(strip_boilerplate(markdown)))
 
     # Expand oversized sections in place, keeping each piece's heading path.
     pieces: list[_Section] = []
@@ -211,14 +280,24 @@ def chunk_markdown(markdown: str, target_tokens: int, overlap_tokens: int) -> li
     return chunks
 
 
-def embed_text(chunk: Chunk) -> str:
-    """Text handed to the embedder: heading trail prepended to the chunk body.
+def heading_trail(heading_path: list[str]) -> str:
+    """ "Persistence > Checkpointers > AsyncPostgresSaver"."""
+    return " > ".join(heading_path)
+
+
+def with_trail(heading_path: list[str], content: str) -> str:
+    """Heading trail prepended to a chunk body.
 
     Gives a leaf chunk the parent context ("Persistence > Checkpointers") that
     its own text may not repeat, which is what makes retrieval robust to a
-    chunk that only makes sense under its heading.
+    chunk that only makes sense under its heading. Used for both the embedded
+    text and the cross-encoder's input, so the two scoring models see the same thing.
     """
-    if not chunk.heading_path:
-        return chunk.content
-    trail = " > ".join(chunk.heading_path)
-    return f"{trail}\n\n{chunk.content}"
+    if not heading_path:
+        return content
+    return f"{heading_trail(heading_path)}\n\n{content}"
+
+
+def embed_text(chunk: Chunk) -> str:
+    """Text handed to the embedder (see `with_trail`)."""
+    return with_trail(chunk.heading_path, chunk.content)

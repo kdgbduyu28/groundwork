@@ -1,12 +1,16 @@
 """FastAPI surface for the agent: one streaming chat endpoint, plus health and
 history.
 
-The agent runs as a compiled LangGraph graph over an async Postgres checkpointer
-backed by a connection pool (opened once in the lifespan, shared across
-requests). ``POST /chat`` streams the run as Server-Sent Events so the frontend
-can render the graph trace live and the answer token-by-token; ``GET
-/history/{thread_id}`` replays a conversation from the checkpointer so a
-reloaded page can rehydrate.
+The agent runs as a compiled LangGraph graph over an async Postgres checkpointer.
+Two connection pools are opened once in the lifespan and shared across
+requests: an async one for the checkpointer (autocommit, dict rows — what
+langgraph requires) and a sync one for retrieval, which runs inside the graph's
+worker threads with the pgvector adapters registered on each connection.
+
+``POST /chat`` streams the run as Server-Sent Events (wire format in
+``schemas``) so the frontend can animate the graph trace live and render the
+answer token-by-token; ``GET /history/{thread_id}`` replays a conversation from
+the checkpointer, citations included, so a reloaded page can rehydrate.
 
 Sync graph nodes (they call ``ChatAnthropic.invoke`` and psycopg synchronously)
 run fine under ``astream`` — LangGraph executes them in a worker thread and
@@ -16,39 +20,57 @@ awaits the async checkpointer between super-steps.
 from __future__ import annotations
 
 import asyncio
+import logging
+import time
+import uuid
+import weakref
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
 
 import psycopg
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+from pgvector.psycopg import register_vector
 from psycopg.rows import dict_row
-from psycopg_pool import AsyncConnectionPool
+from psycopg_pool import AsyncConnectionPool, ConnectionPool
 
 from groundwork.agent import build_agent, initial_state
+from groundwork.api.limits import SpendGuard
 from groundwork.api.schemas import ChatRequest, sse
-from groundwork.config import Settings, get_settings
+from groundwork.config import get_settings
+from groundwork.retrieval import HybridRetriever
+
+log = logging.getLogger("groundwork.api")
+
+
+def _blocks_text(content: Any, block_type: str, key: str) -> str:
+    """Concatenate one kind of content block (text, thinking) from a message."""
+    if isinstance(content, str):
+        return content if block_type == "text" else ""
+    return "".join(
+        b.get(key, "") for b in content if isinstance(b, dict) and b.get("type") == block_type
+    )
 
 
 def _message_text(message: Any) -> str:
     """Answer text from a message or streamed chunk (thinking blocks dropped)."""
-    content = message.content
-    if isinstance(content, str):
-        return content
-    return "".join(
-        b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text"
-    )
+    return _blocks_text(message.content, "text", "text")
+
+
+def _configure_retrieval_conn(conn: psycopg.Connection) -> None:
+    register_vector(conn)
+    conn.commit()  # the type lookup opened a transaction; the pool wants it idle
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    """Open the checkpointer pool and build the graph once, tear down on exit."""
+    """Open both pools, build the graph once, warm the models; tear down on exit."""
     settings = get_settings()
-    pool = AsyncConnectionPool(
+    checkpoint_pool = AsyncConnectionPool(
         settings.database_url,
         max_size=10,
         open=False,
@@ -56,92 +78,207 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # does its own statement management, so prepared statements are disabled.
         kwargs={"autocommit": True, "prepare_threshold": None, "row_factory": dict_row},
     )
-    await pool.open()
+    retrieval_pool = ConnectionPool(
+        settings.database_url,
+        min_size=1,
+        max_size=8,
+        open=False,
+        configure=_configure_retrieval_conn,
+    )
+    await checkpoint_pool.open()
+    retrieval_pool.open(wait=False)
     # The dict-row factory is set at runtime via kwargs; the pool's generic type
     # param can't reflect that, so the saver's dict-connection expectation needs
     # a nudge past the type checker.
-    saver = AsyncPostgresSaver(pool)  # type: ignore[arg-type]
+    saver = AsyncPostgresSaver(checkpoint_pool)  # type: ignore[arg-type]
     await saver.setup()  # idempotent; creates the checkpoint tables if absent
 
+    retriever = HybridRetriever(settings)
     app.state.settings = settings
-    app.state.graph = build_agent(settings, saver)
+    app.state.guard = SpendGuard(settings.rate_limit_per_minute, settings.daily_question_cap)
+    app.state.pool = checkpoint_pool
+    app.state.graph = build_agent(
+        settings, saver, retriever=retriever, connect=retrieval_pool.connection
+    )
+    # Loading the ONNX models takes seconds (minutes on a first download); do it
+    # now, off the event loop, so the first question doesn't pay for it. Health
+    # stays answerable meanwhile, and reports when the models are ready.
+    app.state.warmup = (
+        asyncio.create_task(asyncio.to_thread(retriever.warmup)) if settings.warmup_models else None
+    )
     try:
         yield
     finally:
-        await pool.close()
+        retrieval_pool.close()
+        await checkpoint_pool.close()
 
 
 app = FastAPI(
     title="Groundwork", summary="Citation-verified RAG over the LangGraph docs.", lifespan=lifespan
 )
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=get_settings().cors_origins,
+    allow_methods=["GET", "POST"],
+    allow_headers=["*"],
+)
 
 
-def _add_cors(app: FastAPI, settings: Settings) -> None:
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=settings.cors_origins,
-        allow_methods=["GET", "POST"],
-        allow_headers=["*"],
-    )
-
-
-_add_cors(app, get_settings())
+def _warmup_state(task: asyncio.Task[None] | None) -> str:
+    if task is None:
+        return "lazy"
+    if not task.done():
+        return "loading"
+    return "failed" if task.exception() else "ready"
 
 
 @app.get("/health")
-async def health() -> dict[str, Any]:
-    """Config + database reachability, for load balancers and the dev frontend."""
-    settings: Settings = app.state.settings if hasattr(app.state, "settings") else get_settings()
-
-    def _db_probe() -> dict[str, Any]:
-        try:
-            with (
-                psycopg.connect(settings.database_url, connect_timeout=5) as conn,
-                conn.cursor() as cur,
-            ):
-                cur.execute("SELECT count(*) FROM chunks")
-                row = cur.fetchone()
-                return {"database": True, "chunks": int(row[0]) if row else 0}
-        except Exception as exc:  # health reports, never raises
-            return {"database": False, "error": str(exc)}
-
-    probe = await asyncio.to_thread(_db_probe)
-    return {"ok": probe["database"], "api_key": bool(settings.anthropic_api_key), **probe}
-
-
-async def _event_stream(graph: Any, req: ChatRequest) -> AsyncIterator[str]:
-    """Translate the graph's async event stream into SSE frames."""
-    config = {"configurable": {"thread_id": req.thread_id}}
+async def health(request: Request) -> dict[str, Any]:
+    """Config + database reachability, for load balancers and the frontend."""
+    state = request.app.state
     try:
-        async for mode, data in graph.astream(
-            initial_state(req.question), config, stream_mode=["updates", "messages"]
-        ):
-            if mode == "messages":
-                chunk, meta = data
-                if meta.get("langgraph_node") == "generate":
+        async with state.pool.connection(timeout=5) as conn:
+            cur = await conn.execute("SELECT count(*) AS n FROM chunks")
+            row = await cur.fetchone()
+        probe: dict[str, Any] = {"database": True, "chunks": int(row["n"]) if row else 0}
+    except Exception as exc:  # health reports, never raises
+        probe = {"database": False, "error": type(exc).__name__}
+    return {
+        "ok": probe["database"],
+        "api_key": bool(state.settings.anthropic_api_key),
+        "models": _warmup_state(state.warmup),
+        **probe,
+    }
+
+
+# One turn at a time per conversation: two concurrent runs on a thread would
+# interleave their checkpoint writes. Weak values, so idle threads cost nothing.
+_thread_locks: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
+
+
+def _thread_lock(thread_id: str) -> asyncio.Lock:
+    lock = _thread_locks.get(thread_id)
+    if lock is None:
+        lock = asyncio.Lock()
+        _thread_locks[thread_id] = lock
+    return lock
+
+
+def _domain_events(node: str, result: dict[str, Any], attempt: int) -> list[str]:
+    """What a finished node's state update means to the UI, as SSE frames."""
+    frames: list[str] = []
+    if node == "triage":
+        frames.append(
+            sse(
+                "route",
+                {
+                    "route": result.get("route"),
+                    "question": result.get("question"),
+                    "queries": result.get("queries", []),
+                },
+            )
+        )
+        if result.get("answer"):
+            frames.append(sse("answer", {"answer": result["answer"]}))
+    elif node == "retrieve":
+        frames.append(sse("sources", {"sources": result.get("chunks", []), "attempt": attempt}))
+    elif node == "grade":
+        frames.append(
+            sse(
+                "grade",
+                {
+                    "sufficient": result.get("grade_sufficient"),
+                    "feedback": result.get("grade_feedback"),
+                },
+            )
+        )
+    elif node == "generate" and result.get("answer"):
+        frames.append(sse("answer", {"answer": result["answer"]}))
+    elif node == "verify":
+        frames.append(
+            sse(
+                "verify",
+                {
+                    "supported": result.get("verify_supported"),
+                    "feedback": result.get("verify_feedback"),
+                },
+            )
+        )
+    return frames
+
+
+async def _event_stream(graph: Any, question: str, thread_id: str) -> AsyncIterator[str]:
+    """Translate the graph's async event stream into SSE frames.
+
+    ``tasks`` mode yields each node's start (``input`` key) and finish
+    (``result`` key) — the finish carries the node's state update, so it drives
+    both the trace timing and the domain events. ``messages`` mode yields the
+    ``generate`` node's tokens as they stream.
+    """
+    config = {"configurable": {"thread_id": thread_id}}
+    yield sse("meta", {"thread_id": thread_id})
+    started: dict[str, float] = {}
+    route: str | None = None
+    verified = False
+    attempts = 0
+    try:
+        async with _thread_lock(thread_id):
+            async for mode, data in graph.astream(
+                initial_state(question), config, stream_mode=["tasks", "messages"]
+            ):
+                if mode == "messages":
+                    chunk, meta = data
+                    if meta.get("langgraph_node") != "generate":
+                        continue
+                    thinking = _blocks_text(chunk.content, "thinking", "thinking")
+                    if thinking:
+                        yield sse("thinking", {"text": thinking})
                     text = _message_text(chunk)
                     if text:
                         yield sse("token", {"text": text})
-            else:  # "updates" — one node's partial state
-                for node, update in data.items():
-                    yield sse("node", {"node": node})
-                    if update.get("route"):
-                        yield sse("route", {"route": update["route"]})
-                    if update.get("chunks"):
-                        yield sse("sources", {"sources": update["chunks"]})
-                    if update.get("answer"):
-                        yield sse("answer", {"answer": update["answer"]})
-        yield sse("done", {})
-    except Exception as exc:  # surface failures to the client, then end the stream
-        yield sse("error", {"message": str(exc)})
+                    continue
+
+                node, task_id = data["name"], data["id"]
+                if "input" in data:  # task started
+                    started[task_id] = time.perf_counter()
+                    yield sse("node_start", {"node": node, "id": task_id})
+                    continue
+
+                ms = round((time.perf_counter() - started.pop(task_id, time.perf_counter())) * 1000)
+                error = data.get("error")
+                yield sse(
+                    "node_end",
+                    {"node": node, "id": task_id, "ms": ms, "error": str(error) if error else None},
+                )
+                result = data.get("result") or {}
+                if not isinstance(result, dict):
+                    continue
+                if node == "triage":
+                    route = result.get("route")
+                elif node == "retrieve":
+                    attempts += 1
+                elif node == "verify":
+                    verified = bool(result.get("verify_supported"))
+                for frame in _domain_events(node, result, attempts):
+                    yield frame
+        yield sse("done", {"thread_id": thread_id, "route": route, "verified": verified})
+    except Exception:  # surface failures to the client, then end the stream
+        log.exception("chat turn failed (thread %s)", thread_id)
+        yield sse("error", {"message": "The agent hit an error answering that. Please retry."})
 
 
 @app.post("/chat")
 async def chat(request: Request, body: ChatRequest) -> StreamingResponse:
     """Stream one agent turn as Server-Sent Events."""
-    graph = request.app.state.graph
+    # Behind a proxy, run uvicorn with --proxy-headers so this is the visitor,
+    # not the load balancer (the Dockerfile does).
+    client = request.client.host if request.client else "unknown"
+    refused = request.app.state.guard.check(client)
+    if refused:
+        raise HTTPException(status_code=429, detail=refused)
+    thread_id = body.thread_id or uuid.uuid4().hex
     return StreamingResponse(
-        _event_stream(graph, body),
+        _event_stream(request.app.state.graph, body.question, thread_id),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
@@ -149,16 +286,26 @@ async def chat(request: Request, body: ChatRequest) -> StreamingResponse:
 
 @app.get("/history/{thread_id}")
 async def history(request: Request, thread_id: str) -> dict[str, Any]:
-    """Replay a conversation from the checkpointer as role/content turns."""
+    """Replay a conversation from the checkpointer as role/content turns.
+
+    Assistant turns carry the ``citations`` and ``verified`` flag the finalize
+    node stored, so the UI can re-render sources for every past answer.
+    """
     graph = request.app.state.graph
     snapshot = await graph.aget_state({"configurable": {"thread_id": thread_id}})
     messages = snapshot.values.get("messages", []) if snapshot.values else []
-    turns = [
-        {
-            "role": "user" if isinstance(m, HumanMessage) else "assistant",
-            "content": _message_text(m),
-        }
-        for m in messages
-        if isinstance(m, (HumanMessage, AIMessage))
-    ]
+    turns: list[dict[str, Any]] = []
+    for m in messages:
+        if isinstance(m, HumanMessage):
+            turns.append({"role": "user", "content": _message_text(m)})
+        elif isinstance(m, AIMessage):
+            meta = m.response_metadata or {}
+            turns.append(
+                {
+                    "role": "assistant",
+                    "content": _message_text(m),
+                    "citations": meta.get("citations", []),
+                    "verified": meta.get("verified"),
+                }
+            )
     return {"thread_id": thread_id, "messages": turns}

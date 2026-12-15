@@ -13,6 +13,8 @@ loads lazily on first `rerank`, mirroring `ingest.embed.Embedder`.
 
 from __future__ import annotations
 
+import threading
+
 from fastembed.rerank.cross_encoder import TextCrossEncoder
 
 
@@ -23,10 +25,15 @@ class Reranker:
         self._model_name = model_name
         self._cache_dir = cache_dir
         self._model: TextCrossEncoder | None = None
+        self._lock = threading.Lock()
 
-    def _ensure_loaded(self) -> TextCrossEncoder:
+    def load(self) -> TextCrossEncoder:
         if self._model is None:
-            self._model = TextCrossEncoder(model_name=self._model_name, cache_dir=self._cache_dir)
+            with self._lock:
+                if self._model is None:
+                    self._model = TextCrossEncoder(
+                        model_name=self._model_name, cache_dir=self._cache_dir
+                    )
         return self._model
 
     def rerank(self, query: str, documents: list[str]) -> list[float]:
@@ -37,5 +44,4 @@ class Reranker:
         """
         if not documents:
             return []
-        model = self._ensure_loaded()
-        return list(model.rerank(query, documents))
+        return list(self.load().rerank(query, documents))

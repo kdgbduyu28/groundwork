@@ -3,6 +3,10 @@
 Fetching is concurrent and async; chunking and embedding are CPU-bound and run
 synchronously per page; the database write for each page is its own transaction.
 Pages whose content hash is unchanged are skipped before any embedding work.
+
+The stored hash covers the page *and* how it was indexed (chunker version,
+chunk sizes, embedding model), so changing any of those re-indexes on the next
+`make ingest` instead of silently keeping chunks built the old way.
 """
 
 from __future__ import annotations
@@ -15,10 +19,10 @@ from rich.progress import BarColumn, MofNCompleteColumn, Progress, TextColumn
 
 from groundwork.config import Settings
 from groundwork.ingest.catalog import fetch_catalog
-from groundwork.ingest.chunk import chunk_markdown, embed_text
+from groundwork.ingest.chunk import CHUNKER_VERSION, chunk_markdown, embed_text
 from groundwork.ingest.embed import Embedder
 from groundwork.ingest.fetch import content_hash, fetch_all
-from groundwork.ingest.store import connect, replace_chunks, upsert_document
+from groundwork.ingest.store import connect, prune_documents, replace_chunks, upsert_document
 
 
 @dataclass
@@ -27,6 +31,15 @@ class IngestReport:
     pages_indexed: int
     pages_skipped: int
     chunks_written: int
+    pages_pruned: int = 0
+
+
+def index_fingerprint(settings: Settings) -> str:
+    """Everything besides page content that determines what gets stored."""
+    return (
+        f"chunker={CHUNKER_VERSION};target={settings.chunk_target_tokens};"
+        f"overlap={settings.chunk_overlap_tokens};dense={settings.dense_model}"
+    )
 
 
 def run_ingest(
@@ -49,6 +62,7 @@ def run_ingest(
         console.print(f"  [yellow]{failed} page(s) failed to fetch and were skipped[/]")
 
     embedder = Embedder(settings.dense_model, settings.model_cache_dir)
+    fingerprint = index_fingerprint(settings)
     report = IngestReport(
         pages_fetched=len(docs), pages_indexed=0, pages_skipped=0, chunks_written=0
     )
@@ -67,7 +81,8 @@ def run_ingest(
         for doc in docs:
             progress.update(task, title=doc.title[:48])
             with conn.cursor() as cur:
-                document_id, changed = upsert_document(cur, doc.url, doc.title, doc.content_hash)
+                stored_hash = content_hash(f"{fingerprint}\n{doc.content_hash}")
+                document_id, changed = upsert_document(cur, doc.url, doc.title, stored_hash)
                 if not changed and not force:
                     conn.commit()
                     report.pages_skipped += 1
@@ -86,9 +101,18 @@ def run_ingest(
                 report.chunks_written += len(chunks)
             progress.advance(task)
 
+        # Prune against the catalog (not the fetched set, so a transient fetch
+        # failure never deletes a page) and only on a full run: `--limit` sees a
+        # prefix of the corpus, not all of it.
+        if limit is None and urls:
+            with conn.cursor() as cur:
+                report.pages_pruned = prune_documents(cur, urls)
+            conn.commit()
+
     console.print(
         f"[green]Done[/] — indexed {report.pages_indexed}, "
         f"skipped {report.pages_skipped} unchanged, "
+        f"pruned {report.pages_pruned} removed from the site, "
         f"{report.chunks_written} chunks written."
     )
     return report

@@ -11,7 +11,7 @@ import numpy as np
 import psycopg
 from pgvector.psycopg import register_vector
 
-from groundwork.ingest.chunk import Chunk
+from groundwork.ingest.chunk import Chunk, heading_trail
 
 
 def connect(dsn: str) -> psycopg.Connection:
@@ -60,23 +60,37 @@ def replace_chunks(
 ) -> None:
     """Delete the document's existing chunks and insert the new set."""
     cur.execute("DELETE FROM chunks WHERE document_id = %s", (document_id,))
-    for chunk, embedding, chunk_hash in zip(chunks, embeddings, chunk_hashes, strict=True):
-        cur.execute(
-            """
-            INSERT INTO chunks (
-                document_id, chunk_index, content, heading_path,
-                anchor, token_count, content_hash, dense_embedding
-            )
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
-            """,
+    # executemany pipelines the inserts: one round-trip per page, not per chunk.
+    cur.executemany(
+        """
+        INSERT INTO chunks (
+            document_id, chunk_index, content, heading_path, heading_text,
+            anchor, token_count, content_hash, dense_embedding
+        )
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+        """,
+        [
             (
                 document_id,
                 chunk.chunk_index,
                 chunk.content,
                 chunk.heading_path,
+                heading_trail(chunk.heading_path),
                 chunk.anchor,
                 chunk.token_count,
                 chunk_hash,
                 embedding,
-            ),
-        )
+            )
+            for chunk, embedding, chunk_hash in zip(chunks, embeddings, chunk_hashes, strict=True)
+        ],
+    )
+
+
+def prune_documents(cur: psycopg.Cursor, keep_urls: list[str]) -> int:
+    """Delete documents (and, by cascade, their chunks) not in `keep_urls`.
+
+    A page removed from the docs site would otherwise stay retrievable forever,
+    and the agent would cite a URL that 404s. Returns the number removed.
+    """
+    cur.execute("DELETE FROM documents WHERE NOT (url = ANY(%s))", (keep_urls,))
+    return cur.rowcount

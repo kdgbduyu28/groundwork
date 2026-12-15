@@ -13,7 +13,7 @@ import re
 from dataclasses import dataclass
 
 import httpx
-from tenacity import retry, stop_after_attempt, wait_exponential
+from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponential
 
 # First ATX H1 in the document. The .md pages lead with `# Page Title`.
 _H1_RE = re.compile(r"^#\s+(.+?)\s*$", re.MULTILINE)
@@ -54,7 +54,19 @@ def make_page(url: str, markdown: str) -> PageDoc:
     )
 
 
-@retry(stop=stop_after_attempt(3), wait=wait_exponential(multiplier=0.5, max=8), reraise=True)
+def is_transient(exc: BaseException) -> bool:
+    """Retry network failures, 429 and 5xx — not a 404 that will never change."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        return exc.response.status_code == 429 or exc.response.status_code >= 500
+    return isinstance(exc, httpx.TransportError)
+
+
+@retry(
+    retry=retry_if_exception(is_transient),
+    stop=stop_after_attempt(3),
+    wait=wait_exponential(multiplier=0.5, max=8),
+    reraise=True,
+)
 async def _get(client: httpx.AsyncClient, md_url: str) -> httpx.Response:
     resp = await client.get(md_url)
     resp.raise_for_status()
