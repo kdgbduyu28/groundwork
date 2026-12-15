@@ -1,0 +1,22 @@
+name: Golden labels
+
+# The golden set labels which docs page answers each question. The docs keep
+# moving; this re-checks weekly that every labeled page still exists and still
+# contains its evidence, so drift shows up as a failed check, not a silent
+# drop in the eval numbers. Network only — no API key, no database.
+on:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --frozen
+      - run: uv run groundwork eval --check-labels
