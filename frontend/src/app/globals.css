@@ -1,0 +1,112 @@
+@import "tailwindcss";
+
+:root {
+  --bg: #fafaf9;
+  --fg: #1c1917;
+  --muted: #57534e;
+  --faint: #a8a29e;
+  --border: #e7e5e4;
+  --surface: #f5f5f4;
+  --surface-strong: #ffffff;
+  --bubble: #e7e5e4;
+  --edge: #d6d3d1;
+  --accent: #0d9488;
+  --accent-soft: #ccfbf1;
+  --on-accent: #ffffff;
+  --good: #047857;
+  --warn: #b45309;
+  --danger: #b91c1c;
+  --danger-soft: #fee2e2;
+  --code-bg: #f5f5f4;
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0c0a09;
+    --fg: #f5f5f4;
+    --muted: #a8a29e;
+    --faint: #57534e;
+    --border: #292524;
+    --surface: #1c1917;
+    --surface-strong: #1c1917;
+    --bubble: #292524;
+    --edge: #44403c;
+    --accent: #2dd4bf;
+    --accent-soft: #134e4a;
+    --on-accent: #042f2e;
+    --good: #34d399;
+    --warn: #fbbf24;
+    --danger: #f87171;
+    --danger-soft: #450a0a;
+    --code-bg: #1c1917;
+    color-scheme: dark;
+  }
+}
+
+body {
+  background: var(--bg);
+  color: var(--fg);
+  font-family:
+    ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+@layer components {
+  .btn {
+    @apply rounded-xl px-4 py-2 text-sm font-medium border border-[var(--border)] hover:bg-[var(--bubble)] disabled:opacity-40;
+  }
+  .btn-primary {
+    @apply border-transparent bg-[var(--accent)] text-[var(--on-accent)] hover:opacity-90 hover:bg-[var(--accent)];
+  }
+  .link-button {
+    @apply text-xs text-[var(--muted)] underline-offset-2 hover:text-[var(--fg)] hover:underline;
+  }
+  .badge {
+    @apply inline-flex items-center gap-1 text-xs font-medium;
+  }
+  .cite {
+    @apply inline-flex min-w-[1.25rem] h-5 items-center justify-center rounded-md px-1 align-[0.1em]
+      text-[0.7rem] font-semibold no-underline bg-[var(--accent-soft)] text-[var(--fg)]
+      hover:bg-[var(--accent)] hover:text-[var(--on-accent)];
+  }
+  .answer {
+    @apply leading-relaxed break-words;
+  }
+  .answer > * + * {
+    @apply mt-3;
+  }
+  .answer a:not(.cite) {
+    @apply underline underline-offset-2 text-[var(--accent)];
+  }
+  .answer .cite {
+    @apply mx-0.5;
+  }
+  .answer ul {
+    @apply list-disc pl-5 space-y-1;
+  }
+  .answer ol {
+    @apply list-decimal pl-5 space-y-1;
+  }
+  .answer h1,
+  .answer h2,
+  .answer h3 {
+    @apply font-semibold;
+  }
+  .answer code {
+    @apply rounded bg-[var(--code-bg)] px-1 py-0.5 font-mono text-[0.85em];
+  }
+  .answer pre {
+    @apply overflow-x-auto rounded-lg bg-[var(--code-bg)] p-3 text-sm;
+  }
+  .answer pre code {
+    @apply bg-transparent p-0;
+  }
+  .answer table {
+    @apply block overflow-x-auto text-sm;
+  }
+  .answer th,
+  .answer td {
+    @apply border border-[var(--border)] px-2 py-1;
+  }
+}
