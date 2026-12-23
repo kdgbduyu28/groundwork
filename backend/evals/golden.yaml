@@ -115,12 +115,12 @@ items:
     evidence: timeout
   - id: node-caching
     question: How do I cache a node's results so it doesn't recompute?
-    relevant: [langgraph/use-graph-api, langgraph/use-functional-api]
+    relevant: [langgraph/graph-api-nodes, langgraph/graph-api]
     evidence: CachePolicy
   - id: visualize-graph
     question: How can I visualize my graph?
-    relevant: [langgraph/use-graph-api, langgraph/graph-api]
-    evidence: Visualization
+    relevant: [langgraph/graph-api-visualize, langgraph/use-graph-api]
+    evidence: get_graph().draw_mermaid()
   - id: subgraph-state
     question: How does a subgraph share state with its parent graph?
     relevant: [langgraph/use-subgraphs]
@@ -137,8 +137,8 @@ items:
     evidence: Idempotency
   - id: graph-or-functional
     question: Should I use the Graph API or the Functional API?
-    relevant: [langgraph/choosing-apis, langgraph/functional-api]
-    evidence: Quick decision guide
+    relevant: [langgraph/functional-api]
+    evidence: When to use the Functional API
   - id: pregel
     question: What execution model does LangGraph's Pregel runtime follow?
     relevant: [langgraph/pregel]
