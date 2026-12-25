@@ -121,6 +121,10 @@ class Settings(BaseSettings):
     # Claude calls; see api/limits.py.
     rate_limit_per_minute: int = 0
     daily_question_cap: int = 0
+    # Longest one turn may run before it is stopped, and how often a quiet stream
+    # sends a keep-alive comment so proxies don't drop it.
+    turn_timeout_seconds: float = 180.0
+    stream_heartbeat_seconds: float = 15.0
 
     @property
     def cors_origins(self) -> list[str]:

@@ -47,12 +47,18 @@ Environment:
 | `GROUNDWORK_CORS_ORIGINS` | the frontend's origin, e.g. `https://groundwork.pages.dev` |
 | `GROUNDWORK_RATE_LIMIT_PER_MINUTE` | per-visitor question limit, e.g. `5` |
 | `GROUNDWORK_DAILY_QUESTION_CAP` | global daily ceiling, e.g. `300` |
+| `GROUNDWORK_TURN_TIMEOUT_SECONDS` | longest one question may run; defaults to 180 |
 | `PORT` | set by most hosts; defaults to 8000 |
 
 **Set the two limits for any public deploy.** Each question makes four to six
 Claude calls, and the limits are what bound the bill. They're in-memory, which
 is correct for a single instance. If you scale out, each instance enforces
 its own.
+
+The per-visitor limit trusts the `X-Forwarded-For` header, because the image
+runs uvicorn with `--forwarded-allow-ips='*'`. If your host appends to that
+header instead of replacing it, a visitor can send a fake address and dodge the
+per-visitor limit. The daily cap still holds.
 
 Health check path: `GET /health`. It returns `"models": "loading"` for the
 first few seconds after boot while the ONNX weights load.
