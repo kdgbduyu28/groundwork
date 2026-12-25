@@ -87,6 +87,9 @@ class Settings(BaseSettings):
     # How many rewrites triage (first attempt) or expand (CRAG retry) adds to the
     # question before fusion.
     query_expansions: int = 3
+    # Most of one chunk a prompt will carry. Chunks target ~2,000 characters, so
+    # this only bites on something odd, like a page with one enormous line.
+    passage_max_chars: int = 6000
 
     # Ablation switches. The README's ablation table is produced by flipping these.
     use_sparse_arm: bool = True
