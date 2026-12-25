@@ -3,17 +3,14 @@
 import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { CITE_PREFIX, remarkCitations } from "@/lib/citations";
+import { remarkLinkPolicy, sourceHref } from "@/lib/links";
 import type { Citation } from "@/lib/types";
 
-const DOCS_ORIGIN = "https://docs.langchain.com";
-
-// Chunks link within the docs site ("/oss/python/..."); resolve those against
-// it, keep our cite: markers, and let everything else through the default
-// sanitiser (which drops javascript: and friends).
+// By now `remarkLinkPolicy` has dropped every link that leaves the indexed docs,
+// so a cite: URL can only be one of our own markers. The default sanitiser would
+// strip it as an unknown scheme.
 function urlTransform(url: string): string {
-  if (url.startsWith(CITE_PREFIX)) return url;
-  if (url.startsWith("/")) return DOCS_ORIGIN + url;
-  return defaultUrlTransform(url);
+  return url.startsWith(CITE_PREFIX) ? url : defaultUrlTransform(url);
 }
 
 function trail(c: Citation): string {
@@ -24,16 +21,28 @@ export function Answer({ text, sources }: { text: string; sources: Citation[] })
   return (
     <div className="answer">
       <ReactMarkdown
-        remarkPlugins={[remarkGfm, remarkCitations(sources.length)]}
+        remarkPlugins={[
+          remarkGfm,
+          remarkLinkPolicy(sources),
+          remarkCitations(sources.length),
+        ]}
         urlTransform={urlTransform}
         components={{
+          // An answer sits under its question's <h2>, so its headings start at 3.
+          h1: ({ children }) => <h3>{children}</h3>,
+          h2: ({ children }) => <h3>{children}</h3>,
+          h3: ({ children }) => <h4>{children}</h4>,
+          h4: ({ children }) => <h5>{children}</h5>,
+          // These scroll sideways, so the keyboard has to be able to reach them.
+          pre: ({ children }) => <pre tabIndex={0}>{children}</pre>,
+          table: ({ children }) => <table tabIndex={0}>{children}</table>,
           a({ href, children }) {
             if (href?.startsWith(CITE_PREFIX)) {
               const n = Number(href.slice(CITE_PREFIX.length));
               const source = sources[n - 1];
               return (
                 <a
-                  href={source?.citation_url}
+                  href={sourceHref(source)}
                   target="_blank"
                   rel="noreferrer"
                   className="cite"
@@ -69,7 +78,7 @@ export function SourceList({ sources }: { sources: Citation[] }) {
           </span>
           <div className="min-w-0 flex-1">
             <a
-              href={s.citation_url}
+              href={sourceHref(s)}
               target="_blank"
               rel="noreferrer"
               className="block truncate hover:underline"
@@ -82,7 +91,12 @@ export function SourceList({ sources }: { sources: Citation[] }) {
                 <summary className="cursor-pointer text-xs text-[var(--muted)] hover:text-[var(--fg)]">
                   excerpt{typeof s.score === "number" ? ` · score ${s.score.toFixed(2)}` : ""}
                 </summary>
-                <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap rounded-md bg-[var(--surface)] p-2 text-xs">
+                <pre
+                  tabIndex={0}
+                  role="group"
+                  aria-label={`Excerpt from source ${i + 1}`}
+                  className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap rounded-md bg-[var(--surface)] p-2 text-xs"
+                >
                   {s.content}
                 </pre>
               </details>
