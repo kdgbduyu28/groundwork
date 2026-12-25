@@ -160,7 +160,7 @@ export function GraphTrace({ turn }: { turn: Turn }) {
         const width = node === "expand" ? 100 : W;
         const box =
           status === "running"
-            ? "fill-[var(--accent-soft)] stroke-[var(--accent)] animate-pulse"
+            ? "fill-[var(--accent-soft)] stroke-[var(--accent)] motion-safe:animate-pulse"
             : status === "error"
               ? "fill-[var(--danger-soft)] stroke-[var(--danger)]"
               : status === "done"

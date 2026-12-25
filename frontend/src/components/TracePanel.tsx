@@ -33,7 +33,7 @@ export function TracePanel({ turn }: { turn: Turn }) {
     <div className="space-y-5 text-sm">
       <GraphTrace turn={turn} />
 
-      <div aria-live="polite" className="text-xs text-[var(--muted)] font-mono text-center">
+      <div className="text-xs text-[var(--muted)] font-mono text-center">
         {running
           ? `running ${running.node}…`
           : turn.status === "done"

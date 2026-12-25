@@ -87,6 +87,9 @@ class Settings(BaseSettings):
     # How many rewrites triage (first attempt) or expand (CRAG retry) adds to the
     # question before fusion.
     query_expansions: int = 3
+    # Most of one chunk a prompt will carry. Chunks target ~2,000 characters, so
+    # this only bites on something odd, like a page with one enormous line.
+    passage_max_chars: int = 6000
 
     # Ablation switches. The README's ablation table is produced by flipping these.
     use_sparse_arm: bool = True
@@ -118,6 +121,10 @@ class Settings(BaseSettings):
     # Claude calls; see api/limits.py.
     rate_limit_per_minute: int = 0
     daily_question_cap: int = 0
+    # Longest one turn may run before it is stopped, and how often a quiet stream
+    # sends a keep-alive comment so proxies don't drop it.
+    turn_timeout_seconds: float = 180.0
+    stream_heartbeat_seconds: float = 15.0
 
     @property
     def cors_origins(self) -> list[str]:

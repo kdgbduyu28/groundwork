@@ -15,6 +15,10 @@ the checkpointer, citations included, so a reloaded page can rehydrate.
 Sync graph nodes (they call ``ChatAnthropic.invoke`` and psycopg synchronously)
 run fine under ``astream`` — LangGraph executes them in a worker thread and
 awaits the async checkpointer between super-steps.
+
+A turn ends early when the browser goes away or the time limit passes: the graph
+task is cancelled, so no further node starts, and a `StopSwitch` ends the model
+call already in flight.
 """
 
 from __future__ import annotations
@@ -24,12 +28,13 @@ import logging
 import time
 import uuid
 import weakref
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
-from typing import Any
+from collections.abc import AsyncGenerator, AsyncIterator
+from contextlib import aclosing, asynccontextmanager
+from dataclasses import dataclass
+from typing import Annotated, Any
 
 import psycopg
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Path, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from langchain_core.messages import AIMessage, HumanMessage
@@ -37,10 +42,13 @@ from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from pgvector.psycopg import register_vector
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool, ConnectionPool
+from starlette.types import Receive, Scope, Send
 
 from groundwork.agent import build_agent, initial_state
-from groundwork.api.limits import SpendGuard
-from groundwork.api.schemas import ChatRequest, sse
+from groundwork.agent.models import build_models
+from groundwork.api.cancel import StopSwitch
+from groundwork.api.limits import BodyLimit, SpendGuard
+from groundwork.api.schemas import THREAD_ID_PATTERN, ChatRequest, sse
 from groundwork.config import get_settings
 from groundwork.retrieval import HybridRetriever
 
@@ -98,7 +106,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.guard = SpendGuard(settings.rate_limit_per_minute, settings.daily_question_cap)
     app.state.pool = checkpoint_pool
     app.state.graph = build_agent(
-        settings, saver, retriever=retriever, connect=retrieval_pool.connection
+        settings,
+        saver,
+        retriever=retriever,
+        connect=retrieval_pool.connection,
+        models=build_models(settings, timeout=settings.turn_timeout_seconds),
     )
     # Loading the ONNX models takes seconds (minutes on a first download); do it
     # now, off the event loop, so the first question doesn't pay for it. Health
@@ -116,7 +128,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 app = FastAPI(
     title="Groundwork", summary="Citation-verified RAG over the LangGraph docs.", lifespan=lifespan
 )
-app.add_middleware(
+app.add_middleware(BodyLimit)
+app.add_middleware(  # added last, so it is outermost: refusals carry CORS headers too
     CORSMiddleware,
     allow_origins=get_settings().cors_origins,
     allow_methods=["GET", "POST"],
@@ -141,8 +154,9 @@ async def health(request: Request) -> dict[str, Any]:
             cur = await conn.execute("SELECT count(*) AS n FROM chunks")
             row = await cur.fetchone()
         probe: dict[str, Any] = {"database": True, "chunks": int(row["n"]) if row else 0}
-    except Exception as exc:  # health reports, never raises
-        probe = {"database": False, "error": type(exc).__name__}
+    except Exception:  # health reports, never raises
+        log.warning("health check: database unreachable", exc_info=True)
+        probe = {"database": False}
     return {
         "ok": probe["database"],
         "api_key": bool(state.settings.anthropic_api_key),
@@ -207,7 +221,87 @@ def _domain_events(node: str, result: dict[str, Any], attempt: int) -> list[str]
     return frames
 
 
-async def _event_stream(graph: Any, question: str, thread_id: str) -> AsyncIterator[str]:
+class _TurnTimeout(Exception):  # noqa: N818
+    """The turn used up its time limit."""
+
+
+@dataclass
+class _End:
+    """Last item of a turn: how the graph run finished."""
+
+    error: Exception | None = None
+
+
+# Tasks still running or unwinding. asyncio itself only keeps weak references.
+_producers: set[asyncio.Task[None]] = set()
+
+
+async def _run_graph(
+    graph: Any, question: str, config: dict[str, Any], lock: asyncio.Lock, out: asyncio.Queue[Any]
+) -> None:
+    """Run one turn, putting the graph's stream items on `out`, then an `_End`.
+
+    Runs in its own task and holds the thread lock itself, so the lock is only
+    released once a cancelled run has really finished unwinding.
+    """
+    try:
+        async with lock:
+            stream = graph.astream(
+                initial_state(question), config, stream_mode=["tasks", "messages"]
+            )
+            async with aclosing(stream):
+                async for item in stream:
+                    await out.put(item)
+    except Exception as exc:
+        await out.put(_End(exc))
+    else:
+        await out.put(_End())
+
+
+async def _turn_items(
+    graph: Any, question: str, thread_id: str, *, timeout: float, heartbeat: float
+) -> AsyncGenerator[Any]:
+    """The turn's ``(mode, data)`` items as they arrive, or None after `heartbeat`
+    quiet seconds. Closing this generator, for any reason, stops the turn."""
+    switch = StopSwitch()
+    config = {"configurable": {"thread_id": thread_id}, "callbacks": [switch]}
+    out: asyncio.Queue[Any] = asyncio.Queue(maxsize=64)
+    producer = asyncio.create_task(
+        _run_graph(graph, question, config, _thread_lock(thread_id), out)
+    )
+    _producers.add(producer)
+    producer.add_done_callback(_producers.discard)
+    clock = asyncio.get_running_loop().time
+    deadline = clock() + timeout
+    try:
+        while True:
+            remaining = deadline - clock()
+            if remaining <= 0:
+                raise _TurnTimeout
+            try:
+                item = await asyncio.wait_for(out.get(), min(heartbeat, remaining))
+            except TimeoutError:
+                yield None
+                continue
+            if isinstance(item, _End):
+                if item.error:
+                    raise item.error
+                return
+            yield item
+    finally:
+        # No awaits here: this also runs while the request is being cancelled.
+        switch.stop()
+        producer.cancel()
+
+
+async def _event_stream(
+    graph: Any,
+    question: str,
+    thread_id: str,
+    *,
+    timeout: float = 180.0,
+    heartbeat: float = 15.0,
+) -> AsyncGenerator[str]:
     """Translate the graph's async event stream into SSE frames.
 
     ``tasks`` mode yields each node's start (``input`` key) and finish
@@ -215,17 +309,19 @@ async def _event_stream(graph: Any, question: str, thread_id: str) -> AsyncItera
     both the trace timing and the domain events. ``messages`` mode yields the
     ``generate`` node's tokens as they stream.
     """
-    config = {"configurable": {"thread_id": thread_id}}
     yield sse("meta", {"thread_id": thread_id})
     started: dict[str, float] = {}
     route: str | None = None
     verified = False
     attempts = 0
     try:
-        async with _thread_lock(thread_id):
-            async for mode, data in graph.astream(
-                initial_state(question), config, stream_mode=["tasks", "messages"]
-            ):
+        turn = _turn_items(graph, question, thread_id, timeout=timeout, heartbeat=heartbeat)
+        async with aclosing(turn):
+            async for item in turn:
+                if item is None:
+                    yield ": ping\n\n"
+                    continue
+                mode, data = item
                 if mode == "messages":
                     chunk, meta = data
                     if meta.get("langgraph_node") != "generate":
@@ -245,11 +341,9 @@ async def _event_stream(graph: Any, question: str, thread_id: str) -> AsyncItera
                     continue
 
                 ms = round((time.perf_counter() - started.pop(task_id, time.perf_counter())) * 1000)
-                error = data.get("error")
-                yield sse(
-                    "node_end",
-                    {"node": node, "id": task_id, "ms": ms, "error": str(error) if error else None},
-                )
+                # The reason can hold a DSN or a provider's reply; the log has it.
+                error = "failed" if data.get("error") else None
+                yield sse("node_end", {"node": node, "id": task_id, "ms": ms, "error": error})
                 result = data.get("result") or {}
                 if not isinstance(result, dict):
                     continue
@@ -262,9 +356,29 @@ async def _event_stream(graph: Any, question: str, thread_id: str) -> AsyncItera
                 for frame in _domain_events(node, result, attempts):
                     yield frame
         yield sse("done", {"thread_id": thread_id, "route": route, "verified": verified})
+    except _TurnTimeout:
+        log.warning("chat turn timed out after %.0fs (thread %s)", timeout, thread_id)
+        yield sse("error", {"message": "That took too long, so it was stopped. Please retry."})
     except Exception:  # surface failures to the client, then end the stream
         log.exception("chat turn failed (thread %s)", thread_id)
         yield sse("error", {"message": "The agent hit an error answering that. Please retry."})
+
+
+class _TurnResponse(StreamingResponse):
+    """Closes its generator when the response ends, however it ends.
+
+    On a disconnect Starlette either cancels the response or fails the next send,
+    depending on the server. The second leaves the generator suspended at a
+    `yield` until it is garbage collected, with the turn still running.
+    """
+
+    def __init__(self, turn: AsyncGenerator[str], **kwargs: Any) -> None:
+        super().__init__(turn, **kwargs)
+        self._turn = turn
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        async with aclosing(self._turn):
+            await super().__call__(scope, receive, send)
 
 
 @app.post("/chat")
@@ -277,15 +391,24 @@ async def chat(request: Request, body: ChatRequest) -> StreamingResponse:
     if refused:
         raise HTTPException(status_code=429, detail=refused)
     thread_id = body.thread_id or uuid.uuid4().hex
-    return StreamingResponse(
-        _event_stream(request.app.state.graph, body.question, thread_id),
+    settings = request.app.state.settings
+    return _TurnResponse(
+        _event_stream(
+            request.app.state.graph,
+            body.question,
+            thread_id,
+            timeout=settings.turn_timeout_seconds,
+            heartbeat=settings.stream_heartbeat_seconds,
+        ),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
 
 
 @app.get("/history/{thread_id}")
-async def history(request: Request, thread_id: str) -> dict[str, Any]:
+async def history(
+    request: Request, thread_id: Annotated[str, Path(pattern=THREAD_ID_PATTERN)]
+) -> dict[str, Any]:
     """Replay a conversation from the checkpointer as role/content turns.
 
     Assistant turns carry the ``citations`` and ``verified`` flag the finalize

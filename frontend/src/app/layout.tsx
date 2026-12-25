@@ -17,6 +17,14 @@ export const viewport: Viewport = {
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en">
+      <head>
+        {/* A second lock on the door `lib/links.ts` closes: an image is the one
+            thing in an answer that could send data out without a click. */}
+        <meta
+          httpEquiv="Content-Security-Policy"
+          content="img-src 'self' data:; object-src 'none'; base-uri 'none'"
+        />
+      </head>
       <body>{children}</body>
     </html>
   );

@@ -88,11 +88,14 @@ def chat_model(
     max_tokens: int,
     *,
     show_thinking: bool = False,
+    timeout: float | None = None,
 ) -> ChatAnthropic:
     """A ChatAnthropic configured for one node."""
     kwargs: dict[str, Any] = {"model": model_id, "max_tokens": max_tokens}
     if settings.anthropic_api_key:
         kwargs["api_key"] = settings.anthropic_api_key
+    if timeout is not None:
+        kwargs["timeout"] = timeout
     if not model_id.startswith("claude-haiku"):
         kwargs["effort"] = effort
         if show_thinking:
@@ -106,16 +109,17 @@ def chat_model(
     return ChatAnthropic(**kwargs)
 
 
-def build_models(settings: Settings) -> dict[str, Any]:
+def build_models(settings: Settings, *, timeout: float | None = None) -> dict[str, Any]:
     """Construct the runnable for each node, keyed by node name.
 
     The decision nodes return validated pydantic objects; `generate` returns a
-    raw message whose text the node extracts.
+    raw message whose text the node extracts. `timeout` (seconds without a byte
+    from the API) is for the web server; evals keep the SDK's default.
     """
     s = settings
 
     def decide(model: str, effort: Effort, schema: type[BaseModel], max_tokens: int) -> Any:
-        return chat_model(s, model, effort, max_tokens).with_structured_output(
+        return chat_model(s, model, effort, max_tokens, timeout=timeout).with_structured_output(
             schema, method="json_schema"
         )
 
@@ -124,7 +128,12 @@ def build_models(settings: Settings) -> dict[str, Any]:
         "expand": decide(s.expand_model, s.expand_effort, ExpandedQueries, _DECISION_MAX_TOKENS),
         "grade": decide(s.grade_model, s.grade_effort, GradeDecision, _DECISION_MAX_TOKENS),
         "generate": chat_model(
-            s, s.generate_model, s.generate_effort, _GENERATE_MAX_TOKENS, show_thinking=True
+            s,
+            s.generate_model,
+            s.generate_effort,
+            _GENERATE_MAX_TOKENS,
+            show_thinking=True,
+            timeout=timeout,
         ),
         "verify": decide(s.verify_model, s.verify_effort, VerifyResult, _VERIFY_MAX_TOKENS),
     }

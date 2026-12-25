@@ -49,6 +49,9 @@ test: ## Run the test suites (DB tests skip if Postgres is down)
 	cd backend && uv run pytest -q
 	cd frontend && npm test
 
+test-browser: ## Browser tests against a fake API (needs: npx playwright install chromium)
+	cd frontend && npm run test:browser
+
 lint: ## Lint and typecheck
 	cd backend && uv run ruff check . && uv run ruff format --check . && uv run mypy src
 	cd frontend && npm run typecheck
@@ -68,4 +71,4 @@ ablation: ## Run the ablation sweep and write the README table
 labels: ## Re-check the golden set's labels against the live docs
 	cd backend && uv run groundwork eval --check-labels
 
-.PHONY: help init up down psql migrate reset install ingest search ask api web web-build test lint fmt eval eval-retrieval ablation labels
+.PHONY: help init up down psql migrate reset install ingest search ask api web web-build test test-browser lint fmt eval eval-retrieval ablation labels

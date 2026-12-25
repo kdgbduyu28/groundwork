@@ -20,7 +20,16 @@ from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, SystemM
 from langgraph.graph import END
 
 from groundwork.agent import prompts
-from groundwork.agent.state import AgentState, format_sources, to_citation, to_source
+from groundwork.agent.state import AgentState, to_citation, to_source
+from groundwork.agent.untrusted import (
+    MAX_ANSWER_CHARS,
+    MAX_NOTE_CHARS,
+    MAX_QUERY_CHARS,
+    MAX_QUESTION_CHARS,
+    fence,
+    render_passages,
+    sanitize_answer,
+)
 from groundwork.config import Settings
 from groundwork.ingest.store import connect
 from groundwork.retrieval import HybridRetriever
@@ -89,6 +98,20 @@ def _dedupe(queries: list[str]) -> list[str]:
     return out
 
 
+def _clip_queries(queries: list[str]) -> list[str]:
+    """Model-written queries, bounded: a retry's are steered by retrieved text."""
+    return [q[:MAX_QUERY_CHARS] for q in queries]
+
+
+def _notes(text: str | None) -> str:
+    """Grader or fact-checker feedback on its way into another prompt.
+
+    A model wrote it, but after reading retrieved text, so it can carry a
+    passage's instructions one step further. It gets the same treatment.
+    """
+    return fence("reviewer_notes", text or "unspecified", MAX_NOTE_CHARS)
+
+
 # --- Nodes ------------------------------------------------------------------
 
 
@@ -106,14 +129,16 @@ def triage_node(state: AgentState, *, deps: Deps) -> dict[str, Any]:
     )
     update: dict[str, Any] = {"route": decision.route}
     if decision.route in ("direct", "refuse"):
-        update["answer"] = decision.response
-        update["messages"] = [AIMessage(decision.response)]
+        # Triage reads no passages, but it does read earlier answers.
+        reply = sanitize_answer(decision.response, [], s.corpus_url_prefix)
+        update["answer"] = reply
+        update["messages"] = [AIMessage(reply)]
         return update
 
-    question = decision.standalone_question.strip() or state["question"]
+    question = decision.standalone_question.strip()[:MAX_QUESTION_CHARS] or state["question"]
     rewrites = decision.queries[: s.query_expansions] if s.use_query_expansion else []
     update["question"] = question
-    update["queries"] = _dedupe([question, *rewrites])
+    update["queries"] = _dedupe([question, *_clip_queries(rewrites)])
     return update
 
 
@@ -130,17 +155,17 @@ def expand_node(state: AgentState, *, deps: Deps) -> dict[str, Any]:
     user = prompts.EXPAND_USER.format(
         question=question,
         tried="\n".join(f"- {q}" for q in tried) or "- (none)",
-        feedback=state.get("grade_feedback") or "unspecified",
+        feedback=_notes(state.get("grade_feedback")),
         n=s.query_expansions if s.use_query_expansion else 1,
     )
     result = deps.models["expand"].invoke(
         [SystemMessage(prompts.EXPAND_SYSTEM), HumanMessage(user)]
     )
     if s.use_query_expansion:
-        fresh = result.queries[: s.query_expansions]
+        fresh = _clip_queries(result.queries[: s.query_expansions])
         queries = _dedupe([question, *fresh, *tried])[: 1 + 2 * s.query_expansions]
     else:
-        queries = _dedupe(result.queries[:1]) or [question]
+        queries = _dedupe(_clip_queries(result.queries[:1])) or [question]
     return {"queries": queries}
 
 
@@ -158,7 +183,8 @@ def retrieve_node(state: AgentState, *, deps: Deps) -> dict[str, Any]:
 def grade_node(state: AgentState, *, deps: Deps) -> dict[str, Any]:
     """Decide whether the retrieved chunks can answer the question (CRAG grader)."""
     user = prompts.GRADE_USER.format(
-        question=state["question"], context=format_sources(state["chunks"])
+        question=state["question"],
+        context=render_passages(state["chunks"], deps.settings.passage_max_chars),
     )
     decision = deps.models["grade"].invoke(
         [SystemMessage(prompts.GRADE_SYSTEM), HumanMessage(user)]
@@ -170,16 +196,21 @@ def grade_node(state: AgentState, *, deps: Deps) -> dict[str, Any]:
 
 
 def generate_node(state: AgentState, *, deps: Deps) -> dict[str, Any]:
-    """Draft a grounded, cited answer from the retrieved chunks."""
+    """Draft a grounded, cited answer from the retrieved chunks.
+
+    The draft is sanitized here, before `verify`, so the fact-checker judges
+    exactly the text the user will see: a claim whose only citation pointed at a
+    passage that doesn't exist reaches it as an uncited claim.
+    """
     notes: list[str] = []
     if state.get("grade_sufficient") is False:
-        notes.append(
-            prompts.THIN_CONTEXT_NOTE.format(feedback=state.get("grade_feedback") or "unspecified")
-        )
+        notes.append(prompts.THIN_CONTEXT_NOTE.format(feedback=_notes(state.get("grade_feedback"))))
     if state.get("verify_feedback"):
-        notes.append(prompts.REGEN_NOTE.format(feedback=state["verify_feedback"]))
+        notes.append(prompts.REGEN_NOTE.format(feedback=_notes(state["verify_feedback"])))
     user = prompts.GENERATE_USER.format(
-        question=state["question"], context=format_sources(state["chunks"]), note="".join(notes)
+        question=state["question"],
+        context=render_passages(state["chunks"], deps.settings.passage_max_chars),
+        note="".join(notes),
     )
     # Prior turns give multi-turn context; the final human turn is replaced by
     # the context-augmented one so the model always sees the chunks inline.
@@ -187,13 +218,15 @@ def generate_node(state: AgentState, *, deps: Deps) -> dict[str, Any]:
     reply = deps.models["generate"].invoke(
         [SystemMessage(prompts.GENERATE_SYSTEM), *prior, HumanMessage(user)]
     )
-    return {"answer": _text(reply).strip() or NO_ANSWER, "generations": state["generations"] + 1}
+    answer = sanitize_answer(_text(reply), state["chunks"], deps.settings.corpus_url_prefix)
+    return {"answer": answer.strip() or NO_ANSWER, "generations": state["generations"] + 1}
 
 
 def verify_node(state: AgentState, *, deps: Deps) -> dict[str, Any]:
     """Check each claim in the draft against the chunk it cites."""
     user = prompts.VERIFY_USER.format(
-        context=format_sources(state["chunks"]), answer=state["answer"] or ""
+        context=render_passages(state["chunks"], deps.settings.passage_max_chars),
+        answer=fence("draft_answer", state["answer"] or "", MAX_ANSWER_CHARS),
     )
     result = deps.models["verify"].invoke(
         [SystemMessage(prompts.VERIFY_SYSTEM), HumanMessage(user)]

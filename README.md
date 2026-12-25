@@ -87,6 +87,42 @@ A chat UI with a **live graph trace**: the agent graph drawn as an SVG that ligh
 
 The backend streams it all as Server-Sent Events. The protocol is documented in [`api/schemas.py`](backend/src/groundwork/api/schemas.py). The trace is a pure reducer over that event log ([`turn.ts`](frontend/src/lib/turn.ts)), so it's unit-tested without a browser.
 
+## Untrusted documents
+
+An indexed page is whatever its author typed, so a retrieved passage may contain
+text aimed at the model: "ignore your instructions", a forged second passage, a
+verdict for the fact-checker. The agent treats every passage as untrusted.
+
+**What the code enforces**, whatever the model does:
+
+- Passages reach a prompt inside numbered tags, with a length limit. Text that
+  imitates those tags or numbers is rewritten, and invisible characters are
+  removed. Notes from the grader and fact-checker are fenced the same way,
+  because a model that has read a hostile page can pass its orders on.
+- An answer can only cite passages that were retrieved, and only link to the
+  indexed docs. Other links lose their target. Images never load, since an image
+  URL can carry data out without a click.
+- The model has no tools. The most a hostile page can change is the text of an
+  answer and the next search query.
+
+**What is only a request**: each prompt that includes passages says they are
+data, not instructions.
+
+**What is not solved.** Prompt injection can be reduced, not eliminated. A
+passage that is simply false, or that persuades the model without breaking any
+rule above, can still produce a wrong answer. It can even be marked *verified*:
+that badge means the answer matches its sources, not that the sources are
+honest, and the fact-checker reads the same passages. The real protection is the
+corpus, one documentation site. Think again before indexing pages that anyone
+can edit.
+
+The tests in [`test_untrusted.py`](backend/tests/test_untrusted.py) run invented
+hostile documents through the pipeline with scripted models. They prove the
+enforced part. They say nothing about how often Claude resists an injection.
+
+The code is in [`agent/untrusted.py`](backend/src/groundwork/agent/untrusted.py),
+and again for the browser in [`links.ts`](frontend/src/lib/links.ts).
+
 ## Stack
 
 | | |
@@ -96,7 +132,7 @@ The backend streams it all as Server-Sent Events. The protocol is documented in 
 | Backend | FastAPI · SSE streaming · psycopg 3 (pooled) |
 | State | Postgres checkpointer: real multi-turn, survives restarts |
 | Frontend | Next.js 15 (static export) · TypeScript · Tailwind 4 |
-| Quality | pytest · vitest · ruff · mypy --strict · GitHub Actions · golden-set evals |
+| Quality | pytest · vitest · Playwright + axe · ruff · mypy --strict · GitHub Actions · golden-set evals |
 
 ## Quickstart
 
@@ -124,11 +160,17 @@ is running.
 Postgres is down, and CI runs them against a pgvector service container. No
 test calls Claude.
 
+`make test-browser` drives the built UI in Chromium against a scripted fake of
+the API, with accessibility checks. Run `npx playwright install chromium` in
+`frontend/` once first. It rebuilds `frontend/out/` to point at the fake API, so
+build again before deploying from the same checkout.
+
 ## Deploying
 
 Static frontend, containerized API, managed Postgres. See [DEPLOY.md](DEPLOY.md).
 A public deploy should set the per-visitor and daily question limits, since
-every question is several Claude calls.
+every question is several Claude calls. A turn also stops when the visitor
+closes the page or presses Stop, or after `GROUNDWORK_TURN_TIMEOUT_SECONDS`.
 
 ## Build status
 

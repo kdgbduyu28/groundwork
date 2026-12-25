@@ -28,6 +28,8 @@ out/
 frontend/.env*.local
 frontend/build/
 dist/
+frontend/test-results/
+frontend/playwright-report/
 
 # OS / editor
 .DS_Store

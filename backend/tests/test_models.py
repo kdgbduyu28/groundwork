@@ -77,3 +77,9 @@ def test_haiku_gets_no_effort_or_fallback() -> None:
 def test_stored_answer_metadata_never_reaches_the_model() -> None:
     p = _payload(build_models(Settings(anthropic_api_key="test"))["generate"])
     assert p["messages"][1] == {"role": "assistant", "content": "a1"}
+
+
+def test_timeout_is_only_set_when_asked_for() -> None:
+    settings = Settings(anthropic_api_key="test")
+    assert build_models(settings)["generate"].default_request_timeout is None
+    assert build_models(settings, timeout=30)["generate"].default_request_timeout == 30

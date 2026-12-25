@@ -1,4 +1,4 @@
-"""Spend guards for a public deployment.
+"""Spend guards for a public deployment, and a cap on request size.
 
 Every question costs real money (several Claude calls), so a public demo needs
 a ceiling. Two, both in-memory — right for the single-instance deploy this
@@ -19,8 +19,15 @@ from collections import deque
 from collections.abc import Callable
 from datetime import UTC, datetime
 
+from fastapi import HTTPException
+from fastapi.responses import JSONResponse
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
 _WINDOW_SECONDS = 60.0
 _MAX_TRACKED_CLIENTS = 10_000
+
+# A 2,000-character question fits even if every character is JSON-escaped.
+MAX_BODY_BYTES = 32 * 1024
 
 
 class SpendGuard:
@@ -65,3 +72,39 @@ class SpendGuard:
         idle = [k for k, w in self._recent.items() if not w or now - w[-1] >= _WINDOW_SECONDS]
         for key in idle:
             del self._recent[key]
+
+
+class BodyLimit:
+    """Refuse an oversized request body without reading it all into memory.
+
+    Field limits on the request model only apply once the whole body has been
+    received and parsed, which is too late to protect the process.
+    """
+
+    def __init__(self, app: ASGIApp, max_bytes: int = MAX_BODY_BYTES) -> None:
+        self.app = app
+        self.max_bytes = max_bytes
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        declared = dict(scope["headers"]).get(b"content-length", b"0")
+        if not declared.isdigit() or int(declared) > self.max_bytes:
+            response = JSONResponse({"detail": "Request body too large."}, status_code=413)
+            await response(scope, receive, send)
+            return
+
+        # A chunked body declares no length, so count what actually arrives.
+        received = 0
+
+        async def counted() -> Message:
+            nonlocal received
+            message = await receive()
+            received += len(message.get("body", b""))
+            if received > self.max_bytes:
+                raise HTTPException(status_code=413, detail="Request body too large.")
+            return message
+
+        await self.app(scope, counted, send)

@@ -116,7 +116,11 @@ def to_citation(source: Source) -> Citation:
 
 
 def format_sources(sources: list[Source]) -> str:
-    """Render chunks as a numbered context block the model cites with ``[n]``.
+    """Render chunks as a plain numbered context block.
+
+    Used by the eval judge, whose input stays as it is so scores remain
+    comparable. The agent's own prompts use ``untrusted.render_passages``, which
+    numbers the chunks the same way but delimits them.
 
     The heading trail already starts with the page's H1, so it doubles as the
     title; the bare title is only the fallback for a chunk with no headings.

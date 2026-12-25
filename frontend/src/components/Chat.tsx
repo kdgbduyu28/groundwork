@@ -2,7 +2,15 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, getHealth, getHistory, streamChat } from "@/lib/api";
-import { applyEvent, newTurn, turnsFromHistory, visibleAnswer, type Turn } from "@/lib/turn";
+import { announcements } from "@/lib/announce";
+import {
+  applyEvent,
+  failTurn,
+  newTurn,
+  turnsFromHistory,
+  visibleAnswer,
+  type Turn,
+} from "@/lib/turn";
 import type { Health } from "@/lib/types";
 import { Answer, SourceList } from "./Answer";
 import { TracePanel } from "./TracePanel";
@@ -61,6 +69,35 @@ function VerifiedBadge({ turn }: { turn: Turn }) {
   );
 }
 
+/** Reads the newest answer out, paragraph by paragraph, to screen readers only. */
+function Announcer({ turn }: { turn: Turn | undefined }) {
+  // Once it has all been announced, keep just the verdict: otherwise anyone
+  // browsing the page by ear would come across the whole answer a second time.
+  const [settled, setSettled] = useState<string | null>(null);
+  const done = turn?.status === "done" ? turn.key : null;
+  useEffect(() => {
+    if (!done) return;
+    const timer = setTimeout(() => setSettled(done), 3000);
+    return () => clearTimeout(timer);
+  }, [done]);
+
+  const all = turn ? announcements(turn) : [];
+  const entries = turn && settled === turn.key ? all.slice(-1) : all;
+  return (
+    <div
+      role="log"
+      aria-live="polite"
+      aria-relevant="additions"
+      aria-label="Answer progress"
+      className="sr-only"
+    >
+      {entries.map((a) => (
+        <p key={a.key}>{a.text}</p>
+      ))}
+    </div>
+  );
+}
+
 function TurnView({
   turn,
   selected,
@@ -78,9 +115,9 @@ function TurnView({
   return (
     <article className="space-y-3">
       <div className="flex justify-end">
-        <p className="max-w-[85%] rounded-2xl rounded-br-md bg-[var(--bubble)] px-4 py-2 whitespace-pre-wrap">
+        <h2 className="max-w-[85%] rounded-2xl rounded-br-md bg-[var(--bubble)] px-4 py-2 whitespace-pre-wrap">
           {turn.question}
-        </p>
+        </h2>
       </div>
 
       <div
@@ -90,7 +127,7 @@ function TurnView({
       >
         {waiting && (
           <div className="space-y-2" aria-busy>
-            <p className="text-sm text-[var(--muted)] animate-pulse">
+            <p className="text-sm text-[var(--muted)] motion-safe:animate-pulse">
               {lastRun ? `${lastRun.node}…` : "starting…"}
             </p>
             {turn.thinking && (
@@ -146,6 +183,8 @@ export function Chat() {
   const [health, setHealth] = useState<Health | null | undefined>(undefined);
   const abort = useRef<AbortController | null>(null);
   const bottom = useRef<HTMLDivElement>(null);
+  const conversation = useRef<HTMLElement>(null);
+  const questionBox = useRef<HTMLTextAreaElement>(null);
   const busy = turns.some((t) => t.status === "streaming");
 
   // Resume a conversation from ?t= on load.
@@ -174,7 +213,8 @@ export function Chat() {
   }, []);
 
   useEffect(() => {
-    bottom.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+    const calm = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    bottom.current?.scrollIntoView({ behavior: calm ? "auto" : "smooth", block: "end" });
   }, [turns.length]);
 
   const update = useCallback((key: string, fn: (t: Turn) => Turn) => {
@@ -201,19 +241,16 @@ export function Chat() {
         }
         // A stream that ends without `done` or `error` was cut off.
         update(key, (t) =>
-          t.status === "streaming" ? { ...t, status: "error", error: "The connection dropped." } : t,
+          t.status === "streaming" ? failTurn(t, "The connection dropped.") : t,
         );
       } catch (err) {
         const stopped = ctrl.signal.aborted;
-        update(key, (t) => ({
-          ...t,
-          status: "error",
-          error: stopped
-            ? "Stopped."
-            : err instanceof ApiError
-              ? err.message
-              : "Couldn't reach the API. Is the backend running?",
-        }));
+        const message = stopped
+          ? "Stopped."
+          : err instanceof ApiError
+            ? err.message
+            : "Couldn't reach the API. Is the backend running?";
+        update(key, (t) => failTurn(t, message));
       } finally {
         abort.current = null;
       }
@@ -227,6 +264,18 @@ export function Chat() {
     setThreadId(null);
     setSelected(null);
     setThreadInUrl(null);
+    questionBox.current?.focus();
+  };
+
+  // The button that was just pressed is about to go away or be disabled; without
+  // this, keyboard focus would fall back to the top of the page.
+  const stop = () => {
+    abort.current?.abort();
+    questionBox.current?.focus();
+  };
+  const askExample = (question: string) => {
+    void ask(question);
+    conversation.current?.focus({ preventScroll: true });
   };
 
   const selectedTurn = turns.find((t) => t.key === selected) ?? turns[turns.length - 1];
@@ -251,7 +300,12 @@ export function Chat() {
           </div>
         </header>
 
-        <section className="flex-1 space-y-8 pb-6">
+        <section
+          ref={conversation}
+          tabIndex={-1}
+          aria-label="Conversation"
+          className="flex-1 space-y-8 pb-6 outline-none"
+        >
           {turns.length === 0 && (
             <div className="space-y-4 pt-10">
               <p className="text-[var(--muted)]">
@@ -264,7 +318,7 @@ export function Chat() {
                   <li key={q}>
                     <button
                       type="button"
-                      onClick={() => void ask(q)}
+                      onClick={() => askExample(q)}
                       className="h-full w-full rounded-xl border border-[var(--border)] p-3 text-left text-sm hover:border-[var(--accent)] hover:bg-[var(--surface)]"
                     >
                       {q}
@@ -285,6 +339,8 @@ export function Chat() {
           <div ref={bottom} />
         </section>
 
+        <Announcer turn={turns[turns.length - 1]} />
+
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -298,6 +354,7 @@ export function Chat() {
           <div className="flex items-end gap-2 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-2 focus-within:border-[var(--accent)]">
             <textarea
               id="question"
+              ref={questionBox}
               value={input}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={(e) => {
@@ -309,10 +366,10 @@ export function Chat() {
               rows={1}
               maxLength={2000}
               placeholder={turns.length ? "Ask a follow-up…" : "Ask about LangGraph…"}
-              className="max-h-40 min-h-10 flex-1 resize-none bg-transparent px-2 py-2 outline-none field-sizing-content"
+              className="max-h-40 min-h-10 flex-1 resize-none bg-transparent px-2 py-2 outline-none placeholder:text-[var(--muted)] field-sizing-content"
             />
             {busy ? (
-              <button type="button" onClick={() => abort.current?.abort()} className="btn">
+              <button type="button" onClick={stop} className="btn">
                 Stop
               </button>
             ) : (
@@ -325,8 +382,16 @@ export function Chat() {
       </main>
 
       <aside className="hidden w-[360px] shrink-0 lg:block">
-        <div className="sticky top-0 max-h-dvh overflow-y-auto py-5">
-          <h2 className="mb-4 text-xs font-semibold uppercase tracking-wide text-[var(--muted)]">
+        <div
+          tabIndex={0}
+          role="group"
+          aria-labelledby="trace-title"
+          className="sticky top-0 max-h-dvh overflow-y-auto py-5"
+        >
+          <h2
+            id="trace-title"
+            className="mb-4 text-xs font-semibold uppercase tracking-wide text-[var(--muted)]"
+          >
             Live graph trace
           </h2>
           {selectedTurn ? (

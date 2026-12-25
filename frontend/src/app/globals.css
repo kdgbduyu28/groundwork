@@ -10,7 +10,7 @@
   --surface-strong: #ffffff;
   --bubble: #e7e5e4;
   --edge: #d6d3d1;
-  --accent: #0d9488;
+  --accent: #0f766e;
   --accent-soft: #ccfbf1;
   --on-accent: #ffffff;
   --good: #047857;
@@ -88,9 +88,9 @@ body {
   .answer ol {
     @apply list-decimal pl-5 space-y-1;
   }
-  .answer h1,
-  .answer h2,
-  .answer h3 {
+  .answer h3,
+  .answer h4,
+  .answer h5 {
     @apply font-semibold;
   }
   .answer code {
