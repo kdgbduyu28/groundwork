@@ -54,9 +54,13 @@ describe("applyEvent", () => {
   });
 
   it("records errors", () => {
-    const t = run([{ event: "error", data: { message: "boom" } }]);
+    const t = run([
+      { event: "node_start", data: { node: "generate", id: "1" } },
+      { event: "error", data: { message: "boom" } },
+    ]);
     expect(t.status).toBe("error");
     expect(t.error).toBe("boom");
+    expect(t.runs[0]?.status).toBe("error"); // not left "running" for good
   });
 });
 

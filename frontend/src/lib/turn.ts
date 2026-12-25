@@ -98,10 +98,20 @@ export function applyEvent(turn: Turn, ev: ChatEvent): Turn {
         verified: ev.data.route === "retrieve" ? ev.data.verified : undefined,
       };
     case "error":
-      return { ...turn, status: "error", error: ev.data.message };
+      return failTurn(turn, ev.data.message);
     case "meta":
       return turn;
   }
+}
+
+/** End a turn that broke off, along with whichever node it was in. */
+export function failTurn(turn: Turn, error: string): Turn {
+  return {
+    ...turn,
+    status: "error",
+    error,
+    runs: turn.runs.map((r) => (r.status === "running" ? { ...r, status: "error" } : r)),
+  };
 }
 
 /** The text to show for a turn right now: the final answer, or the live draft. */

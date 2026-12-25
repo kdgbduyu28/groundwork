@@ -33,8 +33,8 @@ export async function* streamChat(
 }
 
 export async function getHistory(threadId: string): Promise<HistoryMessage[]> {
-  const res = await fetch(`${API_URL}/history/${encodeURIComponent(threadId)}`);
-  if (!res.ok) return [];
+  const res = await fetch(`${API_URL}/history/${encodeURIComponent(threadId)}`).catch(() => null);
+  if (!res?.ok) return [];
   const body = (await res.json()) as { messages: HistoryMessage[] };
   return body.messages;
 }
